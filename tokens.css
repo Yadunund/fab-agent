@@ -1,0 +1,52 @@
+/* Design tokens: colours and fonts shared by every fab-agent UI. */
+:root {
+  --canvas: #fdfdfb;
+  --surface: #ffffff;
+  --ink: #22252a;
+  --quiet: #626770;
+  --line: #dfe2e0;
+  --accent: #c4420f;
+  --accent-soft: #fbece4;
+  --good: #2e7d4f;
+  --good-soft: #e8f4ec;
+  --warn: #8a6a10;
+  --warn-soft: #f8f1dc;
+  --bad: #a3162b;
+  --bad-soft: #f9e6e9;
+  --font-body: "IBM Plex Sans", -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+  --font-display: "IBM Plex Sans Condensed", "IBM Plex Sans", -apple-system, sans-serif;
+  --radius: 4px;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --canvas: #1b1c1d;
+    --surface: #242628;
+    --ink: #e9eae6;
+    --quiet: #a4a8ad;
+    --line: #3a3d40;
+    --accent: #ff8a4c;
+    --accent-soft: #3a2519;
+    --good: #7cc69a;
+    --good-soft: #1d2c23;
+    --warn: #e2c46a;
+    --warn-soft: #332c18;
+    --bad: #f2858f;
+    --bad-soft: #3a1e23;
+  }
+}
+:root[data-theme="dark"] {
+    --canvas: #1b1c1d;
+    --surface: #242628;
+    --ink: #e9eae6;
+    --quiet: #a4a8ad;
+    --line: #3a3d40;
+    --accent: #ff8a4c;
+    --accent-soft: #3a2519;
+    --good: #7cc69a;
+    --good-soft: #1d2c23;
+    --warn: #e2c46a;
+    --warn-soft: #332c18;
+    --bad: #f2858f;
+    --bad-soft: #3a1e23;
+}
