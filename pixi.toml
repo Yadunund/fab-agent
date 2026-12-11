@@ -20,6 +20,10 @@ bd_warehouse = "*"
 augura = "*"
 trimesh = "*"
 gcodeparser = "*"
+fastapi = "*"
+uvicorn = "*"
+httpx = "*"
+python-multipart = "*"
 
 [feature.printer.dependencies]
 go = "*"
