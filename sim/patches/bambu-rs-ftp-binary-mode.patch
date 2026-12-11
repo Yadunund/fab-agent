@@ -1,0 +1,15 @@
+diff --git a/src/ftp.rs b/src/ftp.rs
+index dd77138..6fb7929 100644
+--- a/src/ftp.rs
++++ b/src/ftp.rs
+@@ -82,6 +82,10 @@ impl FtpsClient {
+         .map_err(|e| FtpError::Ftp(e.to_string()))?;
+         ftp.login(FTP_USER, &self.target.access_code)
+             .map_err(|e| FtpError::Ftp(e.to_string()))?;
++        // FTP defaults to ASCII mode, which lets a server rewrite line endings inside a
++        // binary .3mf; request binary so every byte arrives as sent.
++        ftp.transfer_type(suppaftp::types::FileType::Binary)
++            .map_err(|e| FtpError::Ftp(e.to_string()))?;
+         Ok(ftp)
+     }
+ 

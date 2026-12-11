@@ -3,11 +3,37 @@ name = "fab-agent"
 channels = ["conda-forge"]
 platforms = ["linux-64"]
 
+[activation.env]
+PYTHONNOUSERSITE = "1"
+
 [dependencies]
 python = "3.12.*"
 pyyaml = "*"
 
+[feature.cad.dependencies]
+pytest = "*"
+numpy = "*"
+
+[feature.cad.pypi-dependencies]
+build123d = ">=0.10,<0.14"
+bd_warehouse = "*"
+augura = "*"
+trimesh = "*"
+gcodeparser = "*"
+
+[feature.printer.dependencies]
+go = "*"
+rust = "*"
+
+[feature.printer.activation.env]
+GOMODCACHE = "$PIXI_PROJECT_ROOT/.tools/go/mod"
+GOCACHE = "$PIXI_PROJECT_ROOT/.tools/go/cache"
+CARGO_HOME = "$PIXI_PROJECT_ROOT/.tools/cargo"
+CARGO_TARGET_DIR = "$PIXI_PROJECT_ROOT/.tools/cargo-target"
+
 [environments]
 dev = { features = [], solve-group = "default" }
+cad = { features = ["cad"], solve-group = "default" }
+printer = { features = ["printer"], no-default-feature = true }
 
 [tasks]
