@@ -1,6 +1,6 @@
 <h1 align="center">fab-agent</h1>
 
-<p align="center"><b>Describe a part in a sentence. Approve it on your phone. Print it.</b></p>
+<p align="center"><b>Describe a part in a sentence. Approve it. Print it.</b></p>
 
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-c4420f"></a>
@@ -17,7 +17,7 @@
 
 - 🗣️ **Plain-language requests.** Claude Opus 5.5 turns the request into checkable requirements, asks only what blocks it (a missing dimension, the joining method), then writes the part in [build123d](https://github.com/gumyr/build123d).
 - 🧪 **Every model is executed and checked.** One valid solid, [augura](https://github.com/pzfreo/augura) printability (overhangs, walls, bed fit), and holes sized for 20 real mating parts: screws, heat-set inserts, bearings, V-slot, Raspberry Pi.
-- 🔒 **Nothing prints without you.** You approve the exact file on your phone; the A1 starts it only if the file on the printer has the approved md5, and only when the printer is idle.
+- 🔒 **Nothing prints without you.** You approve the exact file, in the terminal or on a web page that also works on a phone; the A1 starts it only if the file on the printer has the approved md5, and only when the printer is idle.
 
 ## Try it
 
@@ -63,7 +63,7 @@ flowchart LR
   M -- "run: solid, augura, measurements" --> M
   M --> S["slice<br>OrcaSlicer CLI, A1 profile"]
   S --> G["G-code checks<br>temps, volume, travel, md5"]
-  G --> U["phone page<br>Approve and print"]
+  G --> U["terminal or web page<br>Approve and print"]
   U --> A["A1 over LAN<br>FTPS upload, md5-guarded start"]
 ```
 
@@ -122,7 +122,7 @@ standard (profile), strong (4 walls, 40 % infill). Build plate: Textured PEI.
 
 1. On the printer: LAN Only Mode with **Developer Mode** on (third-party print starts need it from firmware 01.05.00.00).
 2. `cp printers.example.toml printers.toml`, fill in the IP and serial, `export FAB_A1_ACCESS_CODE=...`.
-3. `pixi run -e cad python -m fab_agent serve --printer a1 --host 0.0.0.0` and open the page on your phone.
+3. `pixi run -e cad python -m fab_agent serve --printer a1 --host 0.0.0.0` and open the page on a computer or phone, or approve in the terminal with `pixi run -e cad python -m fab_agent approve JOB --printer a1`.
 
 The printer client is [bambu-rs](https://github.com/sksat/bambu-rs); tests run against the
 [fakebambu](https://github.com/jc21/fakebambu) mock. The client carries a small patch in [`sim/patches/`](sim/patches/).
@@ -130,10 +130,10 @@ The printer client is [bambu-rs](https://github.com/sksat/bambu-rs); tests run a
 ## Roadmap
 
 - [ ] Per-material hole and contour compensation from printed tolerance coupons
-- [ ] Caliper fit checklist on the phone page, feeding the calibration
+- [ ] Caliper fit checklist on the web page, feeding the calibration
 - [ ] Photo inputs measured against a scale reference in the frame
 - [ ] Print monitoring notices on the phone (done, failed, paused)
-- [ ] 3D model and toolpath view on the phone page
+- [ ] 3D model and toolpath view on the web page
 
 ## License
 

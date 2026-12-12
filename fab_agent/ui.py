@@ -1,4 +1,4 @@
-"""Phone-first operator page: review a sliced job, approve it, follow the printer.
+"""Operator page, usable on a computer or a phone: review a sliced job, approve it, follow the printer.
 
 Approving records the approval for the job's exact sha256 and sends it to the configured printer.
 The approve control is only rendered when every check passed; the server refuses otherwise too.
@@ -13,8 +13,9 @@ from pathlib import Path
 from fastapi import FastAPI, Form, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
+from fab_agent.approve import approve_and_send
 from fab_agent.job import JobStore
-from fab_agent.printer import READY_STATES, Printer, SendRefused, Target, target
+from fab_agent.printer import Printer, SendRefused, Target, target
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKENS = (ROOT / "tokens.css").read_text() if (ROOT / "tokens.css").exists() else ""
@@ -128,12 +129,8 @@ def create_app(jobs_dir: Path, printer_target: Target | str = "mock", approver: 
         j = store.get(sha)
         if sha256 != j.sha256:
             raise HTTPException(409, "the job shown is not the job on file")
-        state = printer.status().get("gcode_state")
-        if state not in READY_STATES:
-            raise HTTPException(409, f"printer is {state}; approve when it is idle or finished")
         try:
-            store.approve(j, approved_by=approver, via="phone operator page")
-            printer.send(j, store)
+            approve_and_send(store, j, printer, approver, "web page")
         except (PermissionError, SendRefused) as err:
             raise HTTPException(409, str(err))
         return RedirectResponse(f"/job/{sha}", status_code=303)

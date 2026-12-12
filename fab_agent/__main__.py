@@ -4,7 +4,9 @@
                                        [--fineness draft|standard|fine]
       slice for the A1, run the safety checks, add the job to the job store
   python -m fab_agent serve [--printer mock|NAME] [--host 127.0.0.1] [--port 8800]
-      the phone operator page (review, approve and print, printer status)
+      the operator page (review, approve and print, printer status)
+  python -m fab_agent approve JOB [--printer mock|NAME]
+      review a job in the terminal and print it; JOB is the start of its sha256
   python -m fab_agent status [--printer mock|NAME]
   python -m fab_agent make "REQUEST" [--photo FILE ...]
       design, slice and check a part from a text request; prints questions or the job awaiting approval
@@ -41,6 +43,9 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--printer", default="mock")
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--port", type=int, default=8800)
+    ap_ = sub.add_parser("approve")
+    ap_.add_argument("job")
+    ap_.add_argument("--printer", default="mock")
     st = sub.add_parser("status")
     st.add_argument("--printer", default="mock")
     mk = sub.add_parser("make")
@@ -62,7 +67,7 @@ def main(argv: list[str] | None = None) -> int:
         if out["status"] == "questions":
             print(f"\nAnswer with: python -m fab_agent answer {out['session']} \"...\" \"...\"")
         elif out["status"] == "ready":
-            print(f"\nReview and approve on the phone page: /job/{out['sha256']}")
+            print(f"\nReview and approve: python -m fab_agent approve {out['sha256'][:12]}, or the web page at /job/{out['sha256']}")
         return 0 if out["status"] in ("questions", "ready") else 1
 
     if a.cmd == "prepare":
@@ -81,6 +86,15 @@ def main(argv: list[str] | None = None) -> int:
         from fab_agent.ui import create_app
         uvicorn.run(create_app(JOBS, a.printer), host=a.host, port=a.port)
         return 0
+    if a.cmd == "approve":
+        from fab_agent.approve import in_terminal
+        try:
+            sent = in_terminal(JobStore(JOBS), a.job, Printer(target(a.printer)))
+        except (KeyError, PermissionError, RuntimeError) as err:
+            print(f"refused: {err.args[0]}")
+            return 1
+        print(f"started {sent['remote']}" if sent else "cancelled; nothing was approved or sent")
+        return 0 if sent else 1
     if a.cmd == "status":
         print(json.dumps(Printer(target(a.printer)).status(), indent=2))
         return 0

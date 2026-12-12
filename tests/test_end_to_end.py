@@ -85,7 +85,7 @@ def test_no_send_without_approval_and_no_approval_before_checks(sliced_probe, tm
         Printer(MOCK).send(job, store)
 
 
-def test_phone_page_approve_sends_to_mock(sliced_probe, tmp_path, mock_printer):
+def test_web_page_approve_sends_to_mock(sliced_probe, tmp_path, mock_printer):
     conn, _ = mock_printer
     port = lambda flag: int(conn[conn.index(flag) + 1])
     tgt = dataclasses.replace(MOCK, serial=conn[conn.index("--serial") + 1], access_code=conn[conn.index("--access-code") + 1],
@@ -113,6 +113,34 @@ def test_phone_page_approve_sends_to_mock(sliced_probe, tmp_path, mock_printer):
     assert busy.status_code == 409 and "RUNNING" in busy.text
     assert store.approval(other) is None
     assert client.get("/api/status").json()["gcode_file"].endswith(job.name)
+
+
+def test_terminal_approval_needs_a_person_and_the_hash(sliced_probe, tmp_path, mock_printer):
+    from fab_agent.approve import in_terminal
+    conn, _ = mock_printer
+    port = lambda flag: int(conn[conn.index(flag) + 1])
+    printer = Printer(dataclasses.replace(
+        MOCK, serial=conn[conn.index("--serial") + 1], access_code=conn[conn.index("--access-code") + 1],
+        mqtt_port=port("--mqtt-port"), ftps_port=port("--ftps-port")))
+    store = JobStore(tmp_path / "jobs")
+    job = store.add(sliced_probe)
+    yes, person = (lambda _: job.sha256[:8]), (lambda: True)
+
+    with pytest.raises(PermissionError, match="not checked"):
+        in_terminal(store, job.sha256[:8], printer, ask=yes, is_terminal=person)
+    store.save_report(job, check(job, "PLA"))
+    with pytest.raises(PermissionError, match="interactive terminal"):
+        in_terminal(store, job.sha256[:8], printer, ask=yes, is_terminal=lambda: False)
+    with pytest.raises(KeyError):
+        in_terminal(store, job.sha256[:3], printer, ask=yes, is_terminal=person)
+    assert in_terminal(store, job.sha256[:8], printer, ask=lambda _: "y", is_terminal=person) is None
+    assert store.approval(job) is None
+
+    sent = in_terminal(store, job.sha256[:8], printer, ask=yes, is_terminal=person)
+    assert sent["sha256"] == job.sha256 and store.approval(job).via == "terminal"
+    assert printer.status()["gcode_state"] == "RUNNING"
+    with pytest.raises(SendRefused, match="RUNNING"):
+        in_terminal(store, job.sha256[:8], printer, ask=yes, is_terminal=person)
 
 
 @pytest.mark.parametrize("material,strength,fineness",
