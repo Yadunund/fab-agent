@@ -26,6 +26,8 @@ httpx = "*"
 python-multipart = "*"
 anthropic = ">=1"
 pydantic = ">=2"
+matplotlib = "*"
+pillow = "*"
 
 [feature.printer.dependencies]
 go = "*"
@@ -43,3 +45,5 @@ cad = { features = ["cad"], solve-group = "default" }
 printer = { features = ["printer"], no-default-feature = true }
 
 [tasks]
+setup = "scripts/setup.sh"
+test = "pixi run -e cad python -m pytest -q tests"
