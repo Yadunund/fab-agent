@@ -40,11 +40,7 @@ If the request leaves something open, `make` prints the questions and a session 
 <table>
 <tr>
 <td align="center"><img src="assets/part-render.png" width="360" alt="Slicer render of the hole-plate test part"><br>Slicer render of a test part (holes 3–10 mm)</td>
-<td align="center"><img src="assets/phone-review.png" width="240" alt="Phone page with checks passed and an Approve and print button"><br>Review: render, checks, time, filament, temperatures</td>
-</tr>
-<tr>
-<td align="center"><img src="assets/phone-approved.png" width="240" alt="Phone page showing the approval time and route"><br>Approved: recorded per file hash, then sent</td>
-<td align="center"><img src="assets/phone-jobs.png" width="240" alt="Job list with check status per job"><br>Job list</td>
+<td align="center"><img src="assets/phone-jobs.png" width="240" alt="Job list with check status per job"><br>Job list: each job's checks and approval at a glance</td>
 </tr>
 </table>
 
