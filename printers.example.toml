@@ -1,8 +1,37 @@
-# Copy to printers.toml (kept out of git) and fill in from the A1's screen:
-# Settings > Network (IP), Settings > Device (serial), Settings > LAN Only Mode (access code).
-# Git ignores printers.toml. Printing from fab-agent needs LAN Only Mode with Developer Mode on (firmware 01.05.00.00 and later).
+# Copy to printers.toml, which Git ignores, and keep the printers you have. Use one with: --printer NAME
+# `machine` is "Maker/profile" as OrcaSlicer names it: look in external/orca-profiles/resources/profiles/MAKER/machine
+
+# Bambu Lab A1. On its screen: Settings > Network (IP), Settings > Device (serial), Settings > LAN Only Mode (access code).
+# It needs LAN Only Mode with Developer Mode on (firmware 01.05.00.00 and later).
 [printer.a1]
+type = "bambu_a1"
 ip = "192.168.1.50"
 serial = "0940000000000"
 access_code = "12345678"
-model = "a1"
+
+# A printer running Klipper with Moonraker: Voron, Sovol, Qidi, Creality K1 and many others.
+[printer.voron]
+type = "klipper"
+url = "http://192.168.1.70:7125"
+machine = "Voron/Voron 2.4 350 0.4 nozzle"
+
+# A Prusa with PrusaLink. The password is on its screen: Settings > Network > PrusaLink.
+[printer.mk4s]
+type = "prusalink"
+url = "http://192.168.1.60"
+password = "..."
+machine = "Prusa/Prusa MK4S 0.4 nozzle"
+
+# Any printer controlled by OctoPrint. The key is under User Settings > API key.
+[printer.workshop]
+type = "octoprint"
+url = "http://192.168.1.80"
+api_key = "..."
+machine = "Creality/Creality Ender-3 V3 SE 0.4 nozzle"
+
+# Any printer that reads an SD card or USB stick: the approved job is written there and you start it.
+[printer.ender]
+type = "sd_card"
+folder = "/media/me/PRINTER"
+machine = "Creality/Creality Ender-3 V3 SE 0.4 nozzle"
+format = "gcode"            # "gcode.3mf" for printers that want the packed file, as Bambu Lab's do

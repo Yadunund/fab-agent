@@ -1,15 +1,19 @@
 """fab-agent command line.
 
   python -m fab_agent prepare PART.stl [--material PLA|PETG|TPU] [--strength light|standard|strong]
-                                       [--fineness draft|standard|fine]
-      slice for the A1, run the safety checks, add the job to the job store
+                                       [--fineness draft|standard|fine] [--printer mock|NAME]
+      slice for that printer, run the safety checks, add the job to the job store
   python -m fab_agent serve [--printer mock|NAME] [--host 127.0.0.1] [--port 8800]
       the web page (review, approve and print, printer status); starts the mock printer when that is the target
   python -m fab_agent approve JOB [--printer mock|NAME] [--chat "WORDS"]
       review a job in the terminal and print it; JOB is the start of its sha256. With --chat, an agent passes on the
       approval a person gave it for this job, in the person's own words, and the job starts without a prompt
   python -m fab_agent status [--printer mock|NAME]
-  python -m fab_agent make "REQUEST" [--photo FILE ...]
+  python -m fab_agent machines WORDS
+      printer models OrcaSlicer has a profile for, as `machine` in printers.toml wants them
+  python -m fab_agent try-printer NAME
+      slice and check test parts for a printer in printers.toml, in every material; does not contact the printer
+  python -m fab_agent make "REQUEST" [--photo FILE ...] [--printer mock|NAME]
       design, slice and check a part from a text request; prints JSON on stdout (status: questions, ready,
       checks_failed or error) and progress on stderr; exits 0 for questions and ready
   python -m fab_agent answer SESSION "ANSWER" [...]
@@ -19,7 +23,6 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
 import json
 import os
 import subprocess
@@ -29,7 +32,7 @@ from pathlib import Path
 
 from fab_agent.gcode_check import check
 from fab_agent.job import JobStore
-from fab_agent.printer import Printer, mock_running, target
+from fab_agent import printers
 from fab_agent.slicer import PrintPreferences, slice_part
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,31 +47,36 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--material", default="PLA")
     p.add_argument("--strength", default="standard")
     p.add_argument("--fineness", default="standard")
+    p.add_argument("--printer", default=printers.MOCK)
     s = sub.add_parser("serve")
-    s.add_argument("--printer", default="mock")
+    s.add_argument("--printer", default=printers.MOCK)
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--port", type=int, default=8800)
     ap_ = sub.add_parser("approve")
     ap_.add_argument("job")
-    ap_.add_argument("--printer", default="mock")
+    ap_.add_argument("--printer", default=printers.MOCK)
     ap_.add_argument("--chat", metavar="WORDS")
     st = sub.add_parser("status")
-    st.add_argument("--printer", default="mock")
+    st.add_argument("--printer", default=printers.MOCK)
+    ms = sub.add_parser("machines")
+    ms.add_argument("words", nargs="+")
+    tp = sub.add_parser("try-printer")
+    tp.add_argument("printer")
     mk = sub.add_parser("make")
     mk.add_argument("request")
+    mk.add_argument("--printer", default=printers.MOCK)
     mk.add_argument("--photo", type=Path, action="append", default=[])
     an = sub.add_parser("answer")
     an.add_argument("session")
     an.add_argument("answers", nargs="+")
     a = ap.parse_args(argv)
-    maybe_mock = mock_running() if getattr(a, "printer", "") == "mock" else contextlib.nullcontext()
 
     if a.cmd in ("make", "answer"):
         from fab_agent import pipeline
         log = lambda m: print(f"[fab] {m}", file=sys.stderr, flush=True)
         session = getattr(a, "session", None)
         try:
-            session = session or pipeline.new_session(a.request, a.photo).name
+            session = session or pipeline.new_session(a.request, a.photo, a.printer).name
             out = pipeline.answer(session, getattr(a, "answers", []), JOBS, log=log)
         except (RuntimeError, OSError, subprocess.SubprocessError) as err:
             out = {"status": "error", "session": session, "error": str(err)}
@@ -81,38 +89,67 @@ def main(argv: list[str] | None = None) -> int:
 
     if a.cmd == "prepare":
         prefs = PrintPreferences(a.material, a.strength, a.fineness)
+        try:
+            machine = printers.machine(a.printer)
+            prefs.validate(machine)
+        except (RuntimeError, ValueError) as err:
+            print(f"error: {err}")
+            return 1
         with tempfile.TemporaryDirectory() as tmp:
-            sliced = slice_part(a.part, Path(tmp), prefs)
+            try:
+                sliced = slice_part(a.part, Path(tmp), machine, prefs)
+            except RuntimeError as err:
+                print(f"error: {err}")
+                return 1
             store = JobStore(JOBS)
             job = store.add(sliced)
-        report = check(job, prefs.material)
+        report = check(job, prefs.material, machine)
         store.save_report(job, report)
         print(json.dumps({"sha256": job.sha256, "passed": report["passed"], "failures": report["failures"],
+                          "max_nozzle_c": report["max_nozzle_c"], "max_bed_c": report["max_bed_c"],
                           **job.estimates()}, indent=2))
+        return 0 if report["passed"] else 1
+    if a.cmd == "machines":
+        found = printers.orca.find(" ".join(a.words))
+        print("\n".join(found) or "no profile matches; try fewer words, or see docs/add-a-printer.md to add a maker")
+        return 0 if found else 1
+    if a.cmd == "try-printer":
+        from fab_agent.printers.trial import try_machine
+        try:
+            report = try_machine(printers.machine(a.printer))
+        except RuntimeError as err:
+            print(f"error: {err}")
+            return 1
+        print(json.dumps(report, indent=2))
         return 0 if report["passed"] else 1
     if a.cmd == "serve":
         import uvicorn
         from fab_agent.ui import create_app
-        with maybe_mock:
-            uvicorn.run(create_app(JOBS, a.printer), host=a.host, port=a.port)
+        try:
+            with printers.connect(a.printer) as printer:
+                uvicorn.run(create_app(JOBS, printer), host=a.host, port=a.port)
+        except RuntimeError as err:
+            print(f"error: {err}")
+            return 1
         return 0
     if a.cmd == "approve":
         from fab_agent.approve import in_chat, in_terminal
         try:
-            with maybe_mock:
-                store, printer = JobStore(JOBS), Printer(target(a.printer))
+            with printers.connect(a.printer) as printer:
+                store = JobStore(JOBS)
                 sent = in_chat(store, a.job, printer, a.chat) if a.chat is not None else in_terminal(store, a.job, printer)
-        except (KeyError, PermissionError, RuntimeError) as err:
-            print(f"refused: {err.args[0]}")
+        except (KeyError, OSError, RuntimeError) as err:
+            print(f"refused: {err.args[0] if isinstance(err, KeyError) else err}")
             return 1
-        print(f"started {sent['remote']}" if sent else "cancelled; nothing was approved or sent")
+        print("cancelled; nothing was approved or sent" if not sent else f"started {sent['remote']}" if sent["started"]
+              else f"saved {sent['remote']}; eject the card, put it in the printer and start the print there")
         return 0 if sent else 1
     if a.cmd == "status":
         try:
-            with maybe_mock:
-                print(json.dumps(Printer(target(a.printer)).status(), indent=2))
-        except (KeyError, RuntimeError) as err:
-            print(f"error: {err.args[0]}")
+            with printers.connect(a.printer) as printer:
+                print(json.dumps(printer.status().to_dict(), indent=2))
+        except RuntimeError as err:
+            print(f"error: {err}")
             return 1
         return 0
     return 2

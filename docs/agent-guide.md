@@ -49,6 +49,7 @@ Both print one JSON object on stdout and progress on stderr. They exit with 0 fo
 | `error` | what went wrong |
 | `failures` | print-file checks that failed |
 | `estimates` | print time (min) and filament (g) |
+| `max_nozzle_c`, `max_bed_c` | highest temperatures in the print file |
 | `sha256` | the sliced job, for `approve` |
 
 - **Give it context:** what the part holds, where it bolts on, what it must clear, and the frame the numbers are in.

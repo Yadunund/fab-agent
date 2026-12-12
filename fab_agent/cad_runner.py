@@ -3,7 +3,8 @@
 The script must assign the finished solid, placed as it will be printed (resting on z = 0), to a
 variable named `part`, and declare what it meant in `intent` (fab_agent.intent). The runner exports
 STEP and STL and reports validity, size, volume, the printability findings from augura and every way
-the part differs from its declared intent. Usage: python -m fab_agent.cad_runner SCRIPT OUT_DIR
+the part differs from its declared intent. Usage: python -m fab_agent.cad_runner SCRIPT OUT_DIR X Y Z NOZZLE
+(build volume and nozzle diameter in mm)
 """
 
 from __future__ import annotations
@@ -13,7 +14,6 @@ import sys
 import traceback
 from pathlib import Path
 
-BUILD_VOLUME = (256.0, 256.0, 256.0)
 MESH_TOLERANCES_MM = (0.01, 0.005, 0.002)
 
 
@@ -28,7 +28,7 @@ def export_mesh(part, path: Path) -> bool:
     return False
 
 
-def run(script: Path, out_dir: Path) -> dict:
+def run(script: Path, out_dir: Path, build_volume: tuple[float, float, float], nozzle_mm: float) -> dict:
     import augura
     import build123d as bd
     namespace: dict = {"__name__": "fab_part"}
@@ -48,7 +48,7 @@ def run(script: Path, out_dir: Path) -> dict:
     watertight = export_mesh(part, out_dir / "part.stl")
     from fab_agent.intent import check as check_intent
     intent_failures = check_intent(part, namespace.get("intent"))
-    report = augura.analyze(part, build_volume=BUILD_VOLUME, nozzle=0.4, min_perimeters=2)
+    report = augura.analyze(part, build_volume=build_volume, nozzle=nozzle_mm, min_perimeters=2)
     findings = report.to_dict()["findings"]
     return {
         "ok": True,
@@ -68,12 +68,13 @@ def run(script: Path, out_dir: Path) -> dict:
 
 def main() -> None:
     script, out_dir = Path(sys.argv[1]), Path(sys.argv[2])
+    *volume, nozzle = map(float, sys.argv[3:7])
     import contextlib
     import io
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         try:
-            result = run(script, out_dir)
+            result = run(script, out_dir, tuple(volume), nozzle)
         except Exception:
             result = {"ok": False, "error": traceback.format_exc(limit=6)[-3000:]}
     result["stdout"] = buf.getvalue()[-4000:]

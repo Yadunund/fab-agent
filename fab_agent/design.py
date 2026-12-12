@@ -9,6 +9,7 @@ and printability findings go back to the agent, until it finishes with every req
 
 from __future__ import annotations
 
+import copy
 import json
 import subprocess
 import sys
@@ -16,6 +17,7 @@ from pathlib import Path
 
 from fab_agent.agent import ask as ask_agent
 from fab_agent.fitcases import all_cases
+from fab_agent.printers.base import Machine
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_MODEL_TURNS = 16
@@ -26,6 +28,13 @@ def fit_table() -> str:
             f"{round(sum(c.window_mm) / 2, 2)} mm (acceptable {c.window_mm[0]}–{c.window_mm[1]} mm), {c.fit}"
             for c in all_cases()]
     return "\n".join(rows)
+
+
+def requirements_schema(machine: Machine) -> dict:
+    schema = copy.deepcopy(REQUIREMENTS_SCHEMA)
+    options = schema["properties"]["print"]["properties"]
+    options["material"]["enum"], options["fineness"]["enum"] = list(machine.materials), list(machine.processes)
+    return schema
 
 
 REQUIREMENTS_SCHEMA = {
@@ -40,9 +49,9 @@ REQUIREMENTS_SCHEMA = {
                                               "fixture", "other"]},
         "print": {
             "type": "object", "additionalProperties": False, "required": ["material", "strength", "fineness"],
-            "properties": {"material": {"type": "string", "enum": ["PLA", "PETG", "TPU"]},
+            "properties": {"material": {"type": "string"},
                            "strength": {"type": "string", "enum": ["light", "standard", "strong"]},
-                           "fineness": {"type": "string", "enum": ["draft", "standard", "fine"]}}},
+                           "fineness": {"type": "string"}}},
         "assembly_method": {"anyOf": [{"type": "string"}, {"type": "null"}]},
         "dimensions": {"type": "array", "items": {
             "type": "object", "additionalProperties": False, "required": ["name", "value_mm", "tolerance_mm"],
@@ -61,7 +70,7 @@ REQUIREMENTS_SCHEMA = {
 }
 
 INTAKE_SYSTEM = f"""You turn a person's request for a 3D-printed part into a requirement set for an FDM printer
-(Bambu Lab A1, 0.4 mm nozzle, 256 mm cube build volume).
+(@MACHINE@).
 
 Rules:
 - Record every dimension, feature and mating part the request states. Dimensions in mm with a tolerance
@@ -73,7 +82,7 @@ Rules:
   set null and add a question that proposes the method you would use and why.
 - Fasteners: keep to as few kinds (size, length, head) as possible and prefer sizes the request already names. Record in
   features how the part goes together, in order, and from which side each fastener and its tool reach it.
-- Print preferences: use the ones stated; otherwise PLA, standard strength, standard fineness. Do not ask about them.
+- Print preferences: use the ones stated; otherwise @MATERIAL@, standard strength, standard fineness. Do not ask about them.
 - specs: before anything else, identify every real product the part holds, mounts to or mates with (cameras, motors,
   boards, extrusions, robots) and look up on the web what the design needs: dimensions, mounting hole positions, thread
   sizes and maximum screw depth, weight, connector and keep-out positions, heat. Prefer the manufacturer's datasheet or
@@ -89,7 +98,12 @@ Rules:
   from a photo without a scale reference in it; ask instead."""
 
 
-def intake(request: str, answers: list[str] | None = None, photos: list[Path] | None = None, ask=ask_agent) -> dict:
+def for_machine(instructions: str, machine: Machine) -> str:
+    return instructions.replace("@MACHINE@", machine.describe()).replace("@MATERIAL@", next(iter(machine.materials)))
+
+
+def intake(request: str, machine: Machine, answers: list[str] | None = None, photos: list[Path] | None = None,
+           ask=ask_agent) -> dict:
     text = f"Request:\n{request}"
     if answers:
         text += "\n\nAnswers and feedback since, newest last; the newest wins where they conflict:\n" + "\n".join(f"- {a}" for a in answers)
@@ -97,10 +111,10 @@ def intake(request: str, answers: list[str] | None = None, photos: list[Path] | 
     if photos:
         text += "\n\nPhotos, read each one:\n" + "\n".join(f"- {Path(p).resolve()}" for p in photos)
         tools, dirs = (*tools, "Read"), tuple({Path(p).resolve().parent for p in photos})
-    return ask(text, INTAKE_SYSTEM, REQUIREMENTS_SCHEMA, tools=tools, read_dirs=dirs)[0]
+    return ask(text, for_machine(INTAKE_SYSTEM, machine), requirements_schema(machine), tools=tools, read_dirs=dirs)[0]
 
 
-MODEL_SYSTEM = """You design parts for FDM printing on a Bambu Lab A1 (0.4 mm nozzle, 256 mm cube) by writing
+MODEL_SYSTEM = """You design parts for FDM printing on a @MACHINE@, by writing
 build123d (Python) code. Answer with action "run" and a complete script in `code`; it must assign the finished single solid to
 `part`, oriented as it will be printed and resting on z = 0, and declare your design intent in `intent`:
   intent = {"mirror": ["XZ"],                       # planes the part is symmetric across, if any
@@ -167,13 +181,14 @@ def fastened(requirements: dict) -> bool:
     return any(m["fit_case"].startswith(("clearance", "insert", "nut_trap", "counterbore")) for m in requirements["mates"])
 
 
-def run_script(code: str, work: Path, n: int) -> dict:
+def run_script(code: str, work: Path, n: int, machine: Machine) -> dict:
     d = work / f"run{n:02d}"
     d.mkdir(parents=True, exist_ok=True)
     script = d / "part.py"
     script.write_text(code)
     try:
-        proc = subprocess.run([sys.executable, "-m", "fab_agent.cad_runner", str(script), str(d)], cwd=ROOT,
+        proc = subprocess.run([sys.executable, "-m", "fab_agent.cad_runner", str(script), str(d),
+                               *map(str, (*machine.build_volume, machine.nozzle_mm))], cwd=ROOT,
                               capture_output=True, text=True, timeout=180)
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": "script ran longer than 180 s"}
@@ -185,7 +200,7 @@ def run_script(code: str, work: Path, n: int) -> dict:
     return out
 
 
-def model(requirements: dict, work: Path, previous: str | None = None, ask=ask_agent) -> dict:
+def model(requirements: dict, work: Path, machine: Machine, previous: str | None = None, ask=ask_agent) -> dict:
     """Returns {'stl', 'step', 'code', 'finish', 'runs'}; raises Conflict when the designer reports the same
     requirement as failed twice without a new run, RuntimeError when no acceptable part results.
 
@@ -197,7 +212,7 @@ def model(requirements: dict, work: Path, previous: str | None = None, ask=ask_a
     session = last_good = None
     runs, stuck, paths = 0, None, 0
     for _ in range(MAX_MODEL_TURNS):
-        reply, session = ask(message, MODEL_SYSTEM, MODEL_SCHEMA, session=session, effort="high")
+        reply, session = ask(message, for_machine(MODEL_SYSTEM, machine), MODEL_SCHEMA, session=session, effort="high")
         if reply["action"] == "run":
             if not reply.get("code"):
                 message = "Refused: action run needs the complete script in `code`."
@@ -205,7 +220,7 @@ def model(requirements: dict, work: Path, previous: str | None = None, ask=ask_a
             runs += 1
             stuck = None
             paths = 0
-            out = run_script(reply["code"], work, runs)
+            out = run_script(reply["code"], work, runs, machine)
             if (out.get("ok") and out.get("valid") and out.get("solids") == 1 and out.get("watertight_mesh") and not out.get("intent_failures")
                     and not out.get("printability_errors")):
                 paths = out.get("tool_paths", 0)

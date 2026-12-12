@@ -4,28 +4,32 @@
 
 | Command | What it does |
 |---|---|
-| `pixi run fab make "REQUEST" [--photo FILE ...]` | designs a part. Say the material (PLA, PETG, TPU), strength (light, standard, strong) or fineness (draft, standard, fine) in the request if they matter |
+| `pixi run fab make "REQUEST" [--photo FILE ...] [--printer NAME]` | designs a part. Say the material (PLA, PETG, TPU), strength (light, standard, strong) or fineness (draft, standard, fine) in the request if they matter |
 | `pixi run fab answer SESSION "TEXT"` | answers a question or changes the design |
 | `pixi run fab serve [--printer NAME] [--port 8800]` | opens the review page |
 | `pixi run fab approve JOB [--printer NAME]` | reviews and approves a job in the terminal. `--chat "WORDS"` is for an agent passing on your approval |
-| `pixi run fab prepare PART.stl [--material PLA]` | slices and checks a model you already have |
+| `pixi run fab prepare PART.stl [--material PLA] [--printer NAME]` | slices and checks a model you already have |
+| `pixi run fab machines WORDS` | finds a printer model's name for `printers.toml` |
+| `pixi run fab try-printer NAME` | slices and checks test parts for a printer, without contacting it |
 | `pixi run fab status [--printer NAME]` | reads the printer's state |
 
-Without `--printer`, the simulated printer is used. Each request is kept in `out/sessions/SESSION/`: the CAD script is
+`NAME` is a printer in `printers.toml`. Without it, a simulated Bambu Lab A1 is used. A part is designed, sliced and checked
+for one machine and is refused by any other; see [Use your printer](add-a-printer.md). Each request is kept in `out/sessions/SESSION/`: the CAD script is
 `part.py`, and `requirements.json` lists every looked-up value with its source.
 
 ## Checks before a job can be approved
 
 | Check | Rule |
 |---|---|
-| Printer and material | G-code header names the Bambu Lab A1 and the material asked for |
-| Temperatures | every nozzle and bed setpoint within the material's limits (below) |
-| Build volume | every extrusion of the part, arcs included, inside 256 × 256 × 256 mm |
-| Travel | every move inside the A1's travel envelope, start and end sequences included |
-| File identity | embedded plate md5 matches the G-code; the approval is bound to the file's sha256 |
+| Printer and material | G-code header names the machine and the material asked for |
+| Temperatures | nozzle and bed setpoints are present, and all within the material's limits (below) |
+| Build volume | every extrusion of the part, arcs included, inside the machine's build volume (A1: 256 × 256 × 256 mm) |
+| Travel | every move inside the machine's travel range, start and end sequences included |
+| File identity | embedded plate md5 matches the G-code; an approval is for one file, one printer and one print |
+| Commands | anything that moves or heats the printer in a way the check does not understand is refused |
 | Printer state | a job is sent only when the printer is idle, or its last job finished or failed |
 
-## Materials and print settings
+## Materials and print settings on the A1
 
 | Material | Filament profile | Nozzle max (°C) | Bed max (°C) |
 |---|---|---:|---:|
@@ -78,7 +82,7 @@ filament, then corrected with the slicer's hole compensation setting, where +0.1
 
 1. On the printer, turn on LAN Only Mode and then **Developer Mode**. Firmware 01.05.00.00 and later needs it for
    prints started by other software. It disconnects the printer from Bambu Cloud and the Handy app.
-2. `cp printers.example.toml printers.toml` and fill in the IP address, serial number and access code. Git ignores the file.
+2. `cp printers.example.toml printers.toml`, keep the `a1` part and fill it in. Git ignores the file.
 3. `pixi run fab status --printer a1` reads the printer's state without moving it.
 4. `pixi run fab serve --printer a1`, or approve in the terminal with `pixi run fab approve JOB --printer a1`.
 

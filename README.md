@@ -10,13 +10,13 @@
   <a href="#try-it">Try it</a> ·
   <a href="#made-from-a-short-request">Examples</a> ·
   <a href="#how-it-works">How it works</a> ·
-  <a href="#bring-your-own-agent">Bring your own agent</a> ·
+  <a href="#bring-your-own-printer">Printers</a> ·
+  <a href="#bring-your-own-agent">Agents</a> ·
   <a href="docs/reference.md">Reference</a>
 </p>
 
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-c4420f"></a>
-  <img alt="Printer: Bambu Lab A1" src="https://img.shields.io/badge/printer-Bambu%20Lab%20A1-22252a">
 </p>
 
 fab-agent turns a request into a CAD model (STEP and STL) and a print file. It looks up the size of the things your part
@@ -79,10 +79,23 @@ flowchart LR
 - **It designs for assembly.** Every screw has room for its tool, and it uses as few kinds of fasteners as it can.
 - **It checks the model.** The part must be one closed solid that fits the printer, with features where they were meant to be.
   Thin walls and steep overhangs are flagged for you to look at.
-- **You hold the button.** Approval covers one exact file. Change the file and it needs approving again.
+- **You hold the button.** One approval starts one print of one exact file on one printer.
 
 <p align="center"><img src="assets/review.png" width="760" alt="Web page for the phone stand: an Approve and print button, the sliced part, print time, filament and temperatures"></p>
 <p align="center"><sub>The review page for the phone stand, shown as it will sit on the print bed. You can also approve in the terminal, or by telling your agent.</sub></p>
+
+## Bring your own printer
+
+| Printer | How | Tried on |
+|---|---|---|
+| **Bambu Lab A1** | over your network | a real printer |
+| **Klipper**: Voron, Sovol, Qidi, Creality K1 and more | over your network | a simulated printer |
+| **Prusa** with PrusaLink, or anything behind **OctoPrint** | over your network | a simulated printer |
+| **Most others**: Creality, Elegoo, Anycubic, FlashForge, Artillery and more | SD card or USB stick | print files made and checked for 172 of 199 models |
+
+Parts are designed, sliced and checked for your printer's own bed, nozzle and limits.
+[Set yours up](docs/add-a-printer.md), or ask your agent to: the [`onboard-printer`](skills/onboard-printer/SKILL.md) skill
+walks it from finding your model to the first print, and writes a driver if there is none.
 
 ## Bring your own agent
 
@@ -114,8 +127,8 @@ The goal: describe a product, and get something you can build on any machine, so
 - [ ] 3D view on the review page, print progress and failure notices
 
 **Next: any machine**
-- [ ] One common interface for machines, so adding a printer means writing a driver, not changing fab-agent
-- [ ] 3D printers from other makers, and other kinds of 3D printing
+- [x] One common interface for 3D printers of any brand
+- [ ] Proven on real printers from other makers, and other kinds of 3D printing
 - [ ] CNC milling, then turning, laser cutting, sheet metal and more
 - [ ] Design rules and safety checks for each process, and help choosing the right one for a part
 

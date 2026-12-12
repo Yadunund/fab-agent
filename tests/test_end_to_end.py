@@ -1,6 +1,5 @@
 """Checks, the approval guard and the web page, end to end against the mock A1."""
 
-import dataclasses
 import io
 import json
 import zipfile
@@ -11,9 +10,16 @@ from fastapi.testclient import TestClient
 
 from fab_agent.gcode_check import check
 from fab_agent.job import Job, JobStore
-from fab_agent.printer import MOCK, Printer, SendRefused
+from fab_agent.printers import SendRefused, State
+from fab_agent.printers.bambu import A1, SIMULATED_A1, BambuA1
 from fab_agent.ui import create_app
 from test_sim_protocol import printer as mock_printer  # noqa: F401  (fixture)
+
+
+def a1(conn: list[str]) -> BambuA1:
+    """The driver connected to the simulated printer of the `mock_printer` fixture."""
+    a = dict(zip(conn[::2], conn[1::2]))
+    return BambuA1("mock", a["--ip"], a["--serial"], a["--access-code"], int(a["--mqtt-port"]), int(a["--ftps-port"]))
 
 
 def rewrite(src: Path, dst: Path, edit) -> Path:
@@ -32,7 +38,7 @@ def rewrite(src: Path, dst: Path, edit) -> Path:
 
 
 def test_checks_pass_on_a_clean_pla_job(sliced_probe):
-    rep = check(Job.load(sliced_probe), "PLA")
+    rep = check(Job.load(sliced_probe), "PLA", A1)
     assert rep["passed"], rep["failures"]
     assert rep["max_nozzle_c"] == 220 and rep["max_bed_c"] == 65
     lo_x, lo_y, lo_z, hi_x, hi_y, hi_z = rep["part_box_mm"]
@@ -40,13 +46,13 @@ def test_checks_pass_on_a_clean_pla_job(sliced_probe):
 
 
 def test_checks_fail_on_material_mismatch(sliced_probe):
-    rep = check(Job.load(sliced_probe), "PETG")
+    rep = check(Job.load(sliced_probe), "PETG", A1)
     assert not rep["passed"] and any("filament_type" in f for f in rep["failures"])
 
 
 def test_checks_fail_on_hot_nozzle(sliced_probe, tmp_path):
     hot = rewrite(sliced_probe, tmp_path / "hot.gcode.3mf", lambda g: __import__("re").sub(r"(?m)^M104 S220$", "M104 S260", g, count=1))
-    rep = check(Job.load(hot), "PLA")
+    rep = check(Job.load(hot), "PLA", A1)
     assert not rep["passed"] and any("nozzle 260" in f for f in rep["failures"])
 
 
@@ -61,7 +67,7 @@ def test_checks_fail_on_part_outside_volume(sliced_probe, tmp_path):
             out.append(line)
         return "\n".join(out)
     far = rewrite(sliced_probe, tmp_path / "far.gcode.3mf", shift)
-    assert not check(Job.load(far), "PLA")["passed"]
+    assert not check(Job.load(far), "PLA", A1)["passed"]
 
 
 def test_tampered_md5_is_rejected(sliced_probe, tmp_path):
@@ -80,22 +86,19 @@ def test_no_send_without_approval_and_no_approval_before_checks(sliced_probe, tm
     store = JobStore(tmp_path / "jobs")
     job = store.add(sliced_probe)
     with pytest.raises(PermissionError):
-        store.approve(job, "person", "test")
+        store.approve(job, "person", "test", "mock")
     with pytest.raises(SendRefused, match="no approval"):
-        Printer(MOCK).send(job, store)
+        BambuA1("mock", **SIMULATED_A1).send(job, store)
 
 
 def test_web_page_approve_sends_to_mock(sliced_probe, tmp_path, mock_printer):
     conn, _ = mock_printer
-    port = lambda flag: int(conn[conn.index(flag) + 1])
-    tgt = dataclasses.replace(MOCK, serial=conn[conn.index("--serial") + 1], access_code=conn[conn.index("--access-code") + 1],
-                              mqtt_port=port("--mqtt-port"), ftps_port=port("--ftps-port"))
     store = JobStore(tmp_path / "jobs")
     job = store.add(sliced_probe)
-    store.save_report(job, check(job, "PLA"))
-    client = TestClient(create_app(tmp_path / "jobs", tgt))
+    store.save_report(job, check(job, "PLA", A1))
+    client = TestClient(create_app(tmp_path / "jobs", a1(conn)))
 
-    assert client.get("/api/status").json()["gcode_state"] == "IDLE"
+    assert client.get("/api/status").json()["state"] == "idle"
     page = client.get(f"/job/{job.sha256}").text
     assert f"Approve and print {job.sha256[:8]}" in page
     assert client.get(f"/job/{job.sha256}/preview.png").headers["content-type"] == "image/png"
@@ -104,31 +107,28 @@ def test_web_page_approve_sends_to_mock(sliced_probe, tmp_path, mock_printer):
     r = client.post(f"/job/{job.sha256}/approve", data={"sha256": job.sha256}, follow_redirects=False)
     assert r.status_code == 303, r.text
     status = client.get("/api/status").json()
-    assert status["gcode_state"] == "RUNNING" and status["gcode_file"].endswith(job.name)
+    assert status["state"] == "printing" and job.name in status["file"]
     assert "approved" in client.get(f"/job/{job.sha256}").text
 
     other = store.add(rewrite(sliced_probe, tmp_path / "other.gcode.3mf", lambda g: g + "\n; second job\n"))
-    store.save_report(other, check(other, "PLA"))
+    store.save_report(other, check(other, "PLA", A1))
     busy = client.post(f"/job/{other.sha256}/approve", data={"sha256": other.sha256}, follow_redirects=False)
-    assert busy.status_code == 409 and "RUNNING" in busy.text
+    assert busy.status_code == 409 and "printing" in busy.text
     assert store.approval(other) is None
-    assert client.get("/api/status").json()["gcode_file"].endswith(job.name)
+    assert client.get("/api/status").json()["file"].endswith(job.name)
 
 
 def test_terminal_approval_needs_a_person_and_the_hash(sliced_probe, tmp_path, mock_printer):
     from fab_agent.approve import in_terminal
     conn, _ = mock_printer
-    port = lambda flag: int(conn[conn.index(flag) + 1])
-    printer = Printer(dataclasses.replace(
-        MOCK, serial=conn[conn.index("--serial") + 1], access_code=conn[conn.index("--access-code") + 1],
-        mqtt_port=port("--mqtt-port"), ftps_port=port("--ftps-port")))
+    printer = a1(conn)
     store = JobStore(tmp_path / "jobs")
     job = store.add(sliced_probe)
     yes, person = (lambda _: job.sha256[:8]), (lambda: True)
 
     with pytest.raises(PermissionError, match="not checked"):
         in_terminal(store, job.sha256[:8], printer, ask=yes, is_terminal=person)
-    store.save_report(job, check(job, "PLA"))
+    store.save_report(job, check(job, "PLA", A1))
     with pytest.raises(PermissionError, match="interactive terminal"):
         in_terminal(store, job.sha256[:8], printer, ask=yes, is_terminal=lambda: False)
     with pytest.raises(KeyError):
@@ -138,8 +138,8 @@ def test_terminal_approval_needs_a_person_and_the_hash(sliced_probe, tmp_path, m
 
     sent = in_terminal(store, job.sha256[:8], printer, ask=yes, is_terminal=person)
     assert sent["sha256"] == job.sha256 and store.approval(job).via == "terminal"
-    assert printer.status()["gcode_state"] == "RUNNING"
-    with pytest.raises(SendRefused, match="RUNNING"):
+    assert printer.status().state is State.PRINTING
+    with pytest.raises(SendRefused, match="printing"):
         in_terminal(store, job.sha256[:8], printer, ask=yes, is_terminal=person)
 
 
@@ -149,9 +149,9 @@ def test_every_material_slices_within_its_limits(tmp_path, material, strength, f
     import hole_plate
     from fab_agent.slicer import PrintPreferences, slice_part
     hole_plate.main(str(tmp_path))
-    job = Job.load(slice_part(tmp_path / "hole_plate.stl", tmp_path / "sliced",
+    job = Job.load(slice_part(tmp_path / "hole_plate.stl", tmp_path / "sliced", A1,
                               PrintPreferences(material, strength, fineness)))
-    rep = check(job, material)
+    rep = check(job, material, A1)
     assert rep["passed"], rep["failures"]
     assert job.settings()["filament_type"] == material
 
@@ -159,14 +159,12 @@ def test_every_material_slices_within_its_limits(tmp_path, material, strength, f
 def test_approval_given_in_chat_keeps_the_words_and_the_guards(tmp_path, sliced_probe, mock_printer):
     from fab_agent.approve import in_chat
     args, _ = mock_printer
-    a = dict(zip(args[::2], args[1::2]))
-    printer = Printer(dataclasses.replace(MOCK, serial=a["--serial"], access_code=a["--access-code"],
-                                          mqtt_port=int(a["--mqtt-port"]), ftps_port=int(a["--ftps-port"])))
+    printer = a1(args)
     store = JobStore(tmp_path / "jobs")
     job = store.add(sliced_probe)
     with pytest.raises(PermissionError, match="not checked"):
         in_chat(store, job.sha256[:8], printer, "go")
-    store.save_report(job, check(job, "PLA"))
+    store.save_report(job, check(job, "PLA", A1))
     with pytest.raises(PermissionError, match="own words"):
         in_chat(store, job.sha256[:8], printer, " ")
     assert store.approval(job) is None

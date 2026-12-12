@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fetch and build the external tools fab-agent drives. Each step is skipped when its output exists.
-#   OrcaSlicer 2.5.3 (AppImage, extracted) and its Bambu Lab profiles
+#   OrcaSlicer 2.5.3 (AppImage, extracted) and its profiles for popular printers
 #   bambu-rs (printer client, patched for binary FTPS transfers)
 #   fakebambu (mock A1 for tests)
 set -euo pipefail
@@ -17,12 +17,16 @@ if [ ! -x .tools/orca/squashfs-root/AppRun ]; then
   (cd .tools/orca && ./OrcaSlicer.AppImage --appimage-extract >/dev/null)
 fi
 
-if [ ! -d external/orca-profiles/resources/profiles/BBL ]; then
-  echo "== OrcaSlicer profiles (BBL, OrcaFilamentLibrary)"
+MAKERS="BBL OrcaFilamentLibrary Prusa Creality Elegoo Anycubic Voron Qidi Sovol Flashforge FLSun Artillery"
+if [ ! -d external/orca-profiles ]; then
+  echo "== OrcaSlicer profiles"
   git clone -q --depth 1 --branch "v$ORCA_VERSION" --filter=blob:none --sparse \
     https://www.github.com/OrcaSlicer/OrcaSlicer.git external/orca-profiles
-  git -C external/orca-profiles sparse-checkout set resources/profiles/BBL resources/profiles/OrcaFilamentLibrary
 fi
+for maker in $MAKERS; do
+  [ -d "external/orca-profiles/resources/profiles/$maker" ] ||
+    git -C external/orca-profiles sparse-checkout add "resources/profiles/$maker"
+done
 
 clone_patched() {  # repo dir patch
   if [ ! -d "external/$2" ]; then

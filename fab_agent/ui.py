@@ -16,7 +16,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 
 from fab_agent.approve import approve_and_send
 from fab_agent.job import JobStore
-from fab_agent.printer import Printer, SendRefused, Target, target
+from fab_agent.printers import MOCK, Printer, connect
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKENS = (ROOT / "tokens.css").read_text() if (ROOT / "tokens.css").exists() else ""
@@ -57,7 +57,7 @@ def page(title: str, body: str) -> HTMLResponse:
 <script>{{
 const el=document.getElementById('printer');
 async function poll(){{try{{const r=await fetch('/api/status');const s=await r.json();
-el.title=s.error||'';el.textContent=s.error?'printer: not reachable':('printer: '+s.gcode_state+(s.mc_percent!=null?' '+s.mc_percent+'%':''));}}
+el.title=s.error||'';el.textContent=s.error?'printer: not reachable':('printer: '+s.state+(s.state=='printing'&&s.progress_pct!=null?' '+Math.round(s.progress_pct)+'%':''));}}
 catch(e){{el.textContent='printer: unreachable';}}}}
 if(el){{poll();setInterval(poll,5000);}}
 }}</script></body></html>""")
@@ -78,17 +78,16 @@ def design_warnings(job) -> dict[str, list[str]]:
     return found
 
 
-def create_app(jobs_dir: Path, printer_target: Target | str = "mock", approver: str = "person") -> FastAPI:
+def create_app(jobs_dir: Path, printer: Printer, approver: str = "person") -> FastAPI:
     store = JobStore(jobs_dir)
-    tgt = printer_target if isinstance(printer_target, Target) else target(printer_target)
-    printer = Printer(tgt)
-    printer_name = tgt.name
     app = FastAPI(title="fab-agent")
+
+    printer_name = "simulated printer" if printer.name == MOCK else printer.name
 
     def title_block(name: str, sub: str) -> str:
         return (f'<div class="block title"><h1>{html.escape(name)}</h1>'
                 f'<span id="printer" class="mono quiet">printer: …</span>'
-                f'<span class="quiet">{html.escape(sub)}</span><span class="quiet">{"simulated printer" if printer_name == "mock" else html.escape(printer_name)}</span></div>')
+                f'<span class="quiet">{html.escape(sub)}</span><span class="quiet">{html.escape(printer_name)}</span></div>')
 
     @app.get("/", response_class=HTMLResponse)
     def index():
@@ -120,15 +119,17 @@ def create_app(jobs_dir: Path, printer_target: Target | str = "mock", approver: 
                 ("Filament", f'{e["filament_g"]} g'), ("Max nozzle", f'{rep.get("max_nozzle_c")} °C'),
                 ("Max bed", f'{rep.get("max_bed_c")} °C'), ("md5", j.md5)]
         info = "".join(f'<tr><td>{k}</td><td class="n mono">{html.escape(str(v))}</td></tr>' for k, v in rows)
+        action = ""
         if approval:
             action = (f'<div class="block"><span class="pill good">approved</span> '
+                      f'for {html.escape(approval.printer or "an earlier version")}, {"sent" if approval.used_at else "not sent"} '
                       f'<span class="quiet mono">{html.escape(approval.approved_at)} via {html.escape(approval.via)}</span></div>')
-        elif rep.get("passed"):
-            action = (f'<form class="block" method="post" action="/job/{j.sha256}/approve">'
+        if rep.get("passed"):
+            action += (f'<form class="block" method="post" action="/job/{j.sha256}/approve">'
                       f'<input type="hidden" name="sha256" value="{j.sha256}">'
                       f'<button class="approve" type="submit">Approve and print {j.sha256[:8]}</button></form>')
         else:
-            action = '<div class="block"><span class="pill bad">cannot be approved</span> fix the failed checks first</div>'
+            action += '<div class="block"><span class="pill bad">cannot be approved</span> fix the failed checks first</div>'
         body = (title_block(display_name(j), f"job {j.sha256[:12]}") + action +
                 f'<div class="grid"><div class="block"><img alt="sliced plate" src="/job/{j.sha256}/preview.png"></div>'
                 f'<div><div class="block"><table>{checks}</table></div><div class="block"><table>{info}</table></div></div></div>'
@@ -149,15 +150,16 @@ def create_app(jobs_dir: Path, printer_target: Target | str = "mock", approver: 
             raise HTTPException(409, "the job shown is not the job on file")
         try:
             approve_and_send(store, j, printer, approver, "web page")
-        except (PermissionError, SendRefused) as err:
+        except (PermissionError, RuntimeError) as err:
             raise HTTPException(409, str(err))
         return RedirectResponse(f"/job/{sha}", status_code=303)
 
     @app.get("/api/status")
     def status():
         try:
-            s = printer.status()
-            return {k: s.get(k) for k in ("gcode_state", "mc_percent", "mc_remaining_time", "print_error", "gcode_file")}
+            s = printer.status().to_dict()
+            s.pop("details")
+            return s
         except Exception as err:  # the page shows the printer as unreachable rather than failing
             return JSONResponse({"error": str(err)[:200]})
 
@@ -166,8 +168,9 @@ def create_app(jobs_dir: Path, printer_target: Target | str = "mock", approver: 
 
 def main() -> None:
     import uvicorn
-    app = create_app(Path(os.environ.get("FAB_JOBS", ROOT / "jobs")), os.environ.get("FAB_PRINTER", "mock"))
-    uvicorn.run(app, host=os.environ.get("FAB_HOST", "127.0.0.1"), port=int(os.environ.get("FAB_PORT", "8800")))
+    with connect(os.environ.get("FAB_PRINTER", MOCK)) as printer:
+        app = create_app(Path(os.environ.get("FAB_JOBS", ROOT / "jobs")), printer)
+        uvicorn.run(app, host=os.environ.get("FAB_HOST", "127.0.0.1"), port=int(os.environ.get("FAB_PORT", "8800")))
 
 
 if __name__ == "__main__":

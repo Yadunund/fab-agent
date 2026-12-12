@@ -1,13 +1,14 @@
-"""Safety checks on a sliced job before anyone can approve it.
+"""Safety checks on a sliced job before anyone can approve it, against the limits of the machine it was sliced for.
 
 Every rule is deterministic. A job passes only if:
-- the header names the Bambu Lab A1 and the material that was asked for;
-- every nozzle and bed setpoint stays within that material's limits;
-- every extrusion of the part, arcs included, lies inside the 256 x 256 x 256 mm build volume;
-- every move, including the printer's own start and end sequences, stays inside the A1's travel
-  envelope, which is wider than the build volume: the machine's own sequences purge in the chute
-  at negative X, wipe the nozzle at the back edge below bed level and park at X 267;
-- the embedded plate md5 matches the plate G-code.
+- every command is one the slicer writes itself or the maker's own profile uses; anything else is refused, and so is any
+  way of moving or heating that cannot be followed here;
+- it was sliced for this machine (model, nozzle and bed) and for the material that was asked for;
+- it sets a nozzle and a bed temperature, and every setpoint, start macros included, stays within the material's limits;
+- every extrusion of the part, arcs included, starts and ends on the printable area;
+- every move, the printer's own start and end sequences included, stays inside the machine's travel range, which can be
+  wider than the bed, and never goes below the bed's surface over the bed;
+- the embedded plate md5 matches the plate G-code (`Job.load`).
 """
 
 from __future__ import annotations
@@ -15,16 +16,30 @@ from __future__ import annotations
 import math
 import re
 
-from gcodeparser import parse_gcode_lines
-
 from fab_agent.job import Job
+from fab_agent.printers.base import Machine
+from fab_agent.printers.orca import maker_commands
 
-BUILD_VOLUME = (256.0, 256.0, 256.0)
-# from the A1 0.4 machine profile's own start/end sequences: purge chute X -48, wiper Y 262.5 at Z -1.01, park X 267
-TRAVEL_ENVELOPE = {"X": (-50.0, 268.0), "Y": (-5.0, 263.0), "Z": (-2.0, 262.0)}
-TEMP_LIMITS = {"PLA": {"nozzle": 230, "bed": 65}, "PETG": {"nozzle": 270, "bed": 80}, "TPU": {"nozzle": 250, "bed": 45}}
-FILAMENT_TYPES = {"PLA": {"PLA"}, "PETG": {"PETG"}, "TPU": {"TPU"}}
 EPS = 0.05
+HEATING_C = 30.0            # below this a value is a heater turned off, not a temperature
+CHAMBER_MAX_C = 60.0
+OFFSET_MAX_MM = 5.0         # a nozzle offset larger than this is not fine adjustment
+BLIND_DROP_MM = 0.15        # how far the nozzle may go down while its height is unknown
+
+COMMAND = re.compile(r"([GMT])\s*(\d+)(?:\.(\d+))?(?![\w=:])|([GMT])(\d+)(?=[A-Z])", re.I)
+PARAM = re.compile(r"([A-Z])\s*([-+]?(?:\d+\.?\d*|\.\d+))(?![\w=:])|([A-Z])([-+]?(?:\d+\.?\d*|\.\d+))(?=[A-Z])", re.I)
+SETTING = re.compile(r"""(\w+)\s*[=:]\s*["']?\s*([-+]?\d+(?:\.\d+)?)""")
+NUMBER = re.compile(r"(?<![\w.])[-+]?\d+(?:\.\d+)?(?![\w.])")
+TEMPERATURE = re.compile(r"target|heat|extruder|hotend|nozzle|tool|bed|chamber|^t\d*$", re.I)
+NOT_TEMPERATURE = re.compile(r"mesh|size|diameter|dist|length|speed|time|layer|count|index|area|_[xyz]$|^[xyz]_|min|max|flow|fan|id$|soak|change", re.I)
+TEXT = {"M117", "M118", "M73", "RESPOND", "SET_DISPLAY_TEXT", "M1002",        # words for the screen, progress, names
+        "EXCLUDE_OBJECT_DEFINE", "EXCLUDE_OBJECT_START", "EXCLUDE_OBJECT_END"}
+SLICER = {*"G0 G1 G2 G3 G4 G10 G11 G17 G21 G28 G90 G91 G92 M82 M83 M84 M104 M106 M107 M109 M140 M141 M190 M191 M201 M203 M204 M205 M220 "
+          "M221 M400 M486 M572 M573 M593 M624 M625 M900 M981 SET_VELOCITY_LIMIT SET_PRESSURE_ADVANCE SET_HEATER_TEMPERATURE SET_GCODE_OFFSET".split()} | TEXT
+REFUSED = {"G5": "a curve", "G18": "an XZ arc plane", "G19": "a YZ arc plane", "G20": "inches", "G53": "machine coordinates",
+           "FORCE_MOVE": "a move without limits", "MANUAL_STEPPER": "a move without limits", "G52": "a shifted origin",
+           "M206": "a shifted origin", "RESTORE_GCODE_STATE": "an earlier position"}
+HEAT = {"M104": "nozzle", "M109": "nozzle", "M568": "nozzle", "M140": "bed", "M190": "bed", "M141": "chamber", "M191": "chamber"}
 
 
 def _arc_points(x0, y0, x1, y1, i, j, clockwise, step=1.0):
@@ -40,86 +55,207 @@ def _arc_points(x0, y0, x1, y1, i, j, clockwise, step=1.0):
             for k in range(n)]
 
 
-def check(job: Job, material: str) -> dict:
+class Axis:
+    """Where one axis is. After homing, or when a command redefines it, only how far it has moved since is known."""
+
+    def __init__(self, span: float):
+        self.span = span                    # the whole travel: no sequence of moves can be longer
+        self.value = 0.0                    # as the G-code counts
+        self.shift = 0.0                    # machine position minus value
+        self.offset = 0.0                   # fine adjustment on top, which homing does not undo
+        self.known = False
+        self.counting = False               # absolute values count from a point the G-code chose, not the machine's
+        self.low = self.high = self.moved = 0.0
+
+    @property
+    def at(self) -> float:
+        return self.value + self.shift + self.offset
+
+    def home(self) -> None:
+        offset = self.offset
+        self.__init__(self.span)
+        self.offset = offset
+
+    def redefine(self, value: float) -> None:
+        if self.known:
+            self.shift = self.at - self.offset - value
+        else:
+            self.counting = True
+        self.value = value
+
+    def move(self, value: float, relative: bool) -> bool:
+        """Returns False when an axis at an unknown position moves further than the machine is long."""
+        target = self.value + value if relative else value
+        if not self.known and not self.counting and not relative:
+            self.known = True
+        elif not self.known:
+            self.moved += target - self.value
+            self.low, self.high = min(self.low, self.moved), max(self.high, self.moved)
+        self.value = target
+        return self.known or self.high - self.low <= self.span + EPS
+
+
+def check(job: Job, material: str, machine: Machine) -> dict:
     gcode = job.gcode()
     failures: list[str] = []
-    header = lambda k: (m.group(1).strip().strip('"') if (m := re.search(rf"^; {re.escape(k)} = (.*)$", gcode, re.M)) else None)
-
-    if header("printer_model") != "Bambu Lab A1":
-        failures.append(f"printer_model is {header('printer_model')!r}, not 'Bambu Lab A1'")
-    ftype = header("filament_type")
-    if ftype not in FILAMENT_TYPES[material]:
+    limits = machine.materials[material]
+    failures += machine.mismatches(job)
+    ftype = (job.settings()["filament_type"] or "").split(";")[0]
+    if ftype != limits.slicer_type:
         failures.append(f"filament_type is {ftype!r}, asked for {material}")
 
-    limits = TEMP_LIMITS[material]
-    x = y = z = 0.0
-    known = {"X": False, "Y": False, "Z": False}   # position is unknown after homing until an absolute move
+    axes = {a: Axis(hi - lo) for a, (lo, hi) in machine.travel.items()}
+    x, y, z = axes["X"], axes["Y"], axes["Z"]
     relative = False
     feature = ""
-    max_nozzle = max_bed = 0.0
+    top = {"nozzle": limits.nozzle_max_c, "bed": limits.bed_max_c, "chamber": CHAMBER_MAX_C}
+    hottest = {"nozzle": 0.0, "bed": 0.0, "chamber": 0.0}
     part_box = [math.inf, math.inf, math.inf, -math.inf, -math.inf, -math.inf]
-    out_of_envelope = 0
-    envelope_samples: list[str] = []
-    lines = gcode.splitlines()
-    for n, raw in enumerate(lines, 1):
-        if raw.startswith("; FEATURE:"):
+    outside = off_bed = refused = 0
+    samples: list[str] = []
+
+    def heat(heater: str, value: float, n: int, line: str) -> None:
+        hottest[heater] = max(hottest[heater], value)
+        if value > top[heater]:
+            failures.append(f"line {n}: {heater} {value:g} C above {material} limit {top[heater]:g} C ({line[:60]})")
+
+    def out(n: int, line: str, why: str) -> None:
+        nonlocal outside
+        outside += 1
+        if len(samples) < 5:
+            samples.append(f"line {n}: {line} -> {why}")
+
+    own = maker_commands(machine)
+
+    def refuse(n: int, why: str) -> None:
+        nonlocal refused
+        refused += 1
+        if refused <= 5:
+            failures.append(f"line {n}: {why}")
+
+    for n, raw in enumerate(re.split(r"\r\n|\r|\n", gcode), 1):       # what a printer takes for a line end, and nothing else
+        if raw.startswith(("; FEATURE:", ";TYPE:")):        # what is being printed: the slicer writes one or the other
             feature = raw.split(":", 1)[1].strip()
             continue
-        if not raw or raw.startswith(";"):
+        line = re.sub(r"^N\d+\s*", "", raw.split(";", 1)[0].strip(), flags=re.I)
+        if not line:
             continue
-        parsed = list(parse_gcode_lines(raw.split(";", 1)[0]))
-        if not parsed:
+        m = COMMAND.match(line)
+        name = f"{(m[1] or m[4]).upper()}{int(m[2] or m[5])}" if m else line.split()[0].upper()
+        if m and m[3]:
+            name += f".{m[3]}"
+        rest = line[m.end():] if m else line[len(name):]
+        if name not in SLICER and name not in own and not re.fullmatch(r"T\d+|\W*", name):
+            refuse(n, f"{line[:60]}: neither the slicer nor the maker's profile uses {name[:30]}")
             continue
-        cmd = parsed[0]
-        name, p = cmd.command_str, cmd.params
-        if name in ("M104", "M109") and "S" in p:
-            max_nozzle = max(max_nozzle, float(p["S"]))
-            if float(p["S"]) > limits["nozzle"]:
-                failures.append(f"line {n}: nozzle {float(p['S']):g} C above {material} limit {limits['nozzle']} C")
-        elif name in ("M140", "M190") and "S" in p:
-            max_bed = max(max_bed, float(p["S"]))
-            if float(p["S"]) > limits["bed"]:
-                failures.append(f"line {n}: bed {float(p['S']):g} C above {material} limit {limits['bed']} C")
-        elif name == "G90":
-            relative = False
-        elif name == "G91":
-            relative = True
-        elif name == "G92":
-            x, y, z = float(p.get("X", x)), float(p.get("Y", y)), float(p.get("Z", z))
-            known.update({a: True for a in "XYZ" if a in p})
-        elif name == "G28":
-            known.update({a: False for a in "XYZ" if not p or a in p})
-        elif name in ("G0", "G1", "G2", "G3"):
-            if relative:
-                nx, ny, nz = x + float(p.get("X", 0)), y + float(p.get("Y", 0)), z + float(p.get("Z", 0))
-            else:
-                nx, ny, nz = float(p.get("X", x)), float(p.get("Y", y)), float(p.get("Z", z))
-                known.update({a: True for a in "XYZ" if a in p})
-            if name in ("G2", "G3"):
-                pts = _arc_points(x, y, nx, ny, float(p.get("I", 0)), float(p.get("J", 0)), name == "G2")
-            else:
-                pts = [(nx, ny)]
-            for px, py in pts:
-                outside = [(a, v) for a, v in (("X", px), ("Y", py), ("Z", nz))
-                           if known[a] and not TRAVEL_ENVELOPE[a][0] <= v <= TRAVEL_ENVELOPE[a][1]]
-                if outside:
-                    out_of_envelope += 1
-                    if len(envelope_samples) < 5:
-                        envelope_samples.append(f"line {n}: {raw.strip()} -> {outside}")
-                if float(p.get("E", 0)) > 0 and feature not in ("", "Custom"):
-                    part_box[0], part_box[1], part_box[2] = min(part_box[0], px), min(part_box[1], py), min(part_box[2], nz)
-                    part_box[3], part_box[4], part_box[5] = max(part_box[3], px), max(part_box[4], py), max(part_box[5], nz)
-            x, y, z = nx, ny, nz
+        if name in TEXT:
+            continue
+        settings = SETTING.findall(rest)
+        if name in REFUSED and (rest.strip() or name in ("G18", "G19", "G20")):
+            refuse(n, f"{name} uses {REFUSED[name]}, which is not checked")
+            continue
+        if name == "G10" and re.search(r"[XYZ]\s*[-+]?[\d.]", rest, re.I):
+            refuse(n, f"{line[:60]}: a shifted origin, which is not checked")
+            continue
+        if (name == "M400" or re.fullmatch(r"T\d+", name)) and re.search(r"[XYZ]\s*[-+]?[\d.]", rest, re.I):
+            refuse(n, f"{line[:60]}: a move hidden behind {name}")
+            continue
+        if name == "SET_HEATER_TEMPERATURE":
+            which = rest.lower()
+            heater = "bed" if "bed" in which else "chamber" if "chamber" in which else "nozzle"
+            for key, value in settings:
+                if key.lower() == "target":
+                    heat(heater, float(value), n, line)
+            continue
+        if name == "SET_GCODE_OFFSET":
+            for key, value in settings:
+                a, adjust = key[0].upper(), key.upper().endswith("_ADJUST")
+                if a in axes and (adjust or len(key) == 1):
+                    axes[a].offset = float(value) + (axes[a].offset if adjust else 0.0)
+                    if not -(BLIND_DROP_MM * 2 if a == "Z" else OFFSET_MAX_MM) <= axes[a].offset <= OFFSET_MAX_MM:
+                        refuse(n, f"{line[:60]} moves the origin too far")
+            continue
+        if name == "SET_KINEMATIC_POSITION":
+            for key, value in settings:
+                if key.upper() in axes:
+                    axes[key.upper()].redefine(float(value))
+            continue
+        heats = not m and re.search("heat|temp", name, re.I)        # HEAT_NOZZLE S=220, SET_EXTRUDER_TEMP 220
+        for key, value in settings + ([("temp", v) for v in NUMBER.findall(rest)] if heats and not settings else []):
+            hot = re.search("temp", key, re.I) or (TEMPERATURE.search(key) and not NOT_TEMPERATURE.search(key)) or (heats and len(key) == 1)
+            if hot and float(value) >= HEATING_C:                   # START_PRINT EXTRUDER_TEMP=220 BED_TEMP=60
+                what = f"{key} {name}".lower() if heats else key.lower()
+                heat("bed" if "bed" in what else "chamber" if "chamber" in what else "nozzle", float(value), n, line)
+        if not m:
+            continue
 
-    if out_of_envelope:
-        failures.append(f"{out_of_envelope} move points outside the A1 travel envelope {TRAVEL_ENVELOPE}, "
-                        f"first: {'; '.join(envelope_samples)}")
+        p = {(a or c).upper(): float(b or d) for a, b, c, d in PARAM.findall(rest)}
+        if name.split(".")[0] in HEAT:
+            # beside a setpoint, H is how hot the nozzle may still be; a negative O lowers the present setpoint
+            found = [p[k] for k in "SRDC" if k in p] or [p[k] for k in "H" if k in p]
+            for value in found:
+                heat(HEAT[name.split(".")[0]], value, n, line)
+            if rest.strip() and not found and not p.get("O", 1) <= 0:
+                refuse(n, f"{line[:60]}: a temperature that cannot be read")
+        elif name in ("M303", "G10") and "S" in p:
+            heat("bed" if name == "M303" and p.get("E", 0) < 0 else "nozzle", p["S"], n, line)
+        elif name in ("G90", "G91"):
+            relative = name == "G91"
+        elif name == "G92":
+            for a in axes:
+                if a in p or not rest.strip():
+                    axes[a].redefine(p.get(a, 0.0))
+        elif name == "G28":
+            words = set(re.findall(r"[XYZ]", rest.upper()))
+            for a in axes:
+                if not words or a in words:
+                    axes[a].home()
+        elif name in ("G0", "G1", "G2", "G3"):
+            start, low = (x.at, y.at) if x.known and y.known else None, z.at
+            for a in axes:
+                if a in p and not axes[a].move(p[a], relative):
+                    out(n, line, f"{a} moves further than the machine is long")
+            if not z.known and z.moved < -BLIND_DROP_MM:
+                out(n, line, f"the nozzle goes down {-z.moved:g} mm from an unknown height")
+            placed = x.known and y.known
+            if name in ("G2", "G3"):
+                if "R" in p or not ("I" in p or "J" in p):
+                    refuse(n, f"{line[:60]}: an arc without a centre, which is not checked")
+                    continue
+                if start is None or not placed:
+                    out(n, line, "an arc from an unknown position")
+                    continue
+                points = [start, *_arc_points(*start, x.at, y.at, p.get("I", 0.0), p.get("J", 0.0), name == "G2")]
+            else:
+                points = [(x.at, y.at)]
+                if z.known and min(low, z.at) < 0 and start and placed:     # low: look along the way, not only at the end
+                    steps = int(math.dist(start, points[0])) + 1
+                    points = [(start[0] + (x.at - start[0]) * k / steps, start[1] + (y.at - start[1]) * k / steps)
+                              for k in range(steps + 1)]
+            for px, py in points:
+                why = machine.out_of_reach(px if x.known else None, py if y.known else None, (min(low, z.at) if len(points) > 1 else z.at) if z.known else None, EPS)
+                if why:
+                    out(n, line, why)
+            if p.get("E", 0) > 0 and feature not in ("", "Custom"):
+                if not (placed and z.known and start):
+                    out(n, line, "extrusion at an unknown position")
+                    continue
+                for px, py in (points if len(points) > 1 else [start, *points]):
+                    off_bed += not machine.on_bed(px + machine.nozzle_offset[0], py + machine.nozzle_offset[1], EPS)
+                for px, py in points:
+                    part_box[:3] = min(part_box[0], px), min(part_box[1], py), min(part_box[2], z.at)
+                    part_box[3:] = max(part_box[3], px), max(part_box[4], py), max(part_box[5], z.at)
+
+    if outside:
+        failures.append(f"{outside} moves outside the travel range of {machine.name} {machine.travel}, first: {'; '.join(samples)}. "
+                        "If the maker's own sequences need this, set `travel` for the printer")
+    if not hottest["nozzle"] or not hottest["bed"]:
+        failures.append("no nozzle or bed temperature found in the G-code, so it cannot be checked")
     if part_box[0] == math.inf:
         failures.append("no part extrusion found")
-    elif (part_box[0] < -EPS or part_box[1] < -EPS or part_box[2] < -EPS
-          or part_box[3] > BUILD_VOLUME[0] + EPS or part_box[4] > BUILD_VOLUME[1] + EPS or part_box[5] > BUILD_VOLUME[2] + EPS):
-        failures.append(f"part extrusions {[round(v, 2) for v in part_box]} leave the build volume {BUILD_VOLUME}")
+    elif off_bed or part_box[2] < -EPS or part_box[5] > machine.height + EPS:
+        failures.append(f"part extrusions {[round(v, 2) for v in part_box]} leave the printable area: {machine.describe()}")
 
     return {"passed": not failures, "failures": failures, "material": material, "sha256": job.sha256, "md5": job.md5,
-            "max_nozzle_c": max_nozzle, "max_bed_c": max_bed,
+            "max_nozzle_c": hottest["nozzle"], "max_bed_c": hottest["bed"],
             "part_box_mm": [round(v, 3) for v in part_box] if part_box[0] != math.inf else None}

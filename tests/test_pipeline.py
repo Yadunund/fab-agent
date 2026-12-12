@@ -12,6 +12,7 @@ import pytest
 
 from fab_agent import agent, design, pipeline
 from fab_agent.job import JobStore
+from fab_agent.printers.bambu import A1
 
 BRACKET = """
 from build123d import *
@@ -74,7 +75,7 @@ def test_photos_are_readable_by_intake_only(tmp_path):
     photo = tmp_path / "desk.jpg"
     photo.write_bytes(b"x")
     ask = ScriptedAgent(REQUIREMENTS)
-    design.intake("a bracket", photos=[photo], ask=ask)
+    design.intake("a bracket", A1, photos=[photo], ask=ask)
     assert "Read" in ask.calls[0].tools and ask.calls[0].read_dirs == (tmp_path,) and str(photo) in ask.calls[0].prompt
 
 
@@ -105,7 +106,7 @@ def test_missing_assembly_method_becomes_a_question(tmp_path, monkeypatch):
 def test_finish_is_refused_until_a_run_is_acceptable_and_every_check_passed(tmp_path):
     failed = dict(FINISH, checks=[dict(FINISH["checks"][0], passed=False)])
     ask = ScriptedAgent(FINISH, {"action": "run", "code": BRACKET}, failed, dict(FINISH, checks=[]), FINISH)
-    result = design.model(REQUIREMENTS, tmp_path, ask=ask)
+    result = design.model(REQUIREMENTS, tmp_path, A1, ask=ask)
     assert "no acceptable run" in ask.calls[1].prompt
     assert "Refused" in ask.calls[3].prompt and "Refused" in ask.calls[4].prompt
     assert result["stl"].exists()
@@ -114,7 +115,7 @@ def test_finish_is_refused_until_a_run_is_acceptable_and_every_check_passed(tmp_
 def test_a_fastened_part_needs_tool_access(tmp_path):
     bare = BRACKET.replace('"tool_access"', '"unused"')
     ask = ScriptedAgent({"action": "run", "code": bare}, FINISH, {"action": "run", "code": BRACKET}, FINISH)
-    assert design.model(REQUIREMENTS, tmp_path, ask=ask)["runs"] == 2
+    assert design.model(REQUIREMENTS, tmp_path, A1, ask=ask)["runs"] == 2
     assert "tool_access" in ask.calls[2].prompt
 
 
@@ -127,7 +128,7 @@ def test_a_requirement_that_cannot_be_met_becomes_a_question(tmp_path, monkeypat
 
 
 def test_a_part_without_intent_is_not_accepted(tmp_path):
-    out = design.run_script(BRACKET.replace("intent = {", "_unused = {"), tmp_path, 1)
+    out = design.run_script(BRACKET.replace("intent = {", "_unused = {"), tmp_path, 1, A1)
     assert out["ok"] and out["intent_failures"] and "no design intent" in out["intent_failures"][0]
 
 
@@ -148,9 +149,9 @@ def test_an_open_mesh_is_retried_finer_then_refused(tmp_path, monkeypatch):
 
 
 def test_script_errors_come_back_to_the_model(tmp_path):
-    out = design.run_script("raise ValueError('boom')", tmp_path, 1)
+    out = design.run_script("raise ValueError('boom')", tmp_path, 1, A1)
     assert not out["ok"] and "boom" in out["error"]
-    out = design.run_script("x = 1", tmp_path, 2)
+    out = design.run_script("x = 1", tmp_path, 2, A1)
     assert not out["ok"] and "part" in out["error"]
 
 
