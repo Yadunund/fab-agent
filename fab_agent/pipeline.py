@@ -1,6 +1,7 @@
-"""End to end: request → spec lookup → requirements → model → slice → checks → job awaiting approval.
+"""End to end: request → requirements, with published specs looked up → model → slice → checks → job awaiting approval.
 
-A session keeps the request, photos and answers so questions can be answered in later calls.
+A session keeps the request, photos, answers and the accepted design, so questions can be answered and the part
+revised in later calls, by a person or by another agent.
 """
 
 from __future__ import annotations
@@ -31,14 +32,11 @@ def new_session(request: str, photos: list[Path]) -> Path:
     return d
 
 
-def run(session: Path, jobs_dir: Path, client=None, log=print) -> dict:
+def run(session: Path, jobs_dir: Path, ask=design.ask_agent, log=print) -> dict:
     s = json.loads((session / "session.json").read_text())
     photos = [session / "photos" / n for n in s["photos"]]
-    log("lookup: finding published specs")
-    specs = design.lookup_specs(s["request"], s["answers"], photos, client=client)
-    (session / "specs.txt").write_text(specs)
-    log("intake: reading the request")
-    req = design.intake(s["request"], s["answers"], photos, client=client, specs=specs)
+    log("intake: reading the request and looking up published specs")
+    req = design.intake(s["request"], s["answers"], photos, ask=ask)
     if req["assembly_method"] is None and not any("assembl" in q.lower() or "join" in q.lower() for q in req["questions"]):
         req["questions"].append("How should this part join the parts around it (heat-set inserts, captive nuts, "
                                 "self-tapping screws, through bolts, print-in-place, snap fit, glue, single part)?")
@@ -47,9 +45,10 @@ def run(session: Path, jobs_dir: Path, client=None, log=print) -> dict:
         return {"status": "questions", "session": session.name, "questions": req["questions"], "requirements": req}
 
     log(f"model: designing {req['part_name']}")
-    result = design.model(req, session / "model", client=client)
+    part = session / "part.py"
+    result = design.model(req, session / "model", previous=part.read_text() if part.exists() else None, ask=ask)
     (session / "design.json").write_text(json.dumps(result["finish"], indent=2))
-    (session / "part.py").write_text(result["code"])
+    part.write_text(result["code"])
 
     prefs = PrintPreferences(**req["print"])
     log(f"slice: {prefs.material}, {prefs.strength}, {prefs.fineness}")
@@ -64,12 +63,12 @@ def run(session: Path, jobs_dir: Path, client=None, log=print) -> dict:
     log("checks: " + ("pass" if report["passed"] else "; ".join(report["failures"])))
     return {"status": "ready" if report["passed"] else "checks_failed", "session": session.name, "sha256": job.sha256,
             "failures": report["failures"], "estimates": job.estimates(), "design_checks": result["finish"]["checks"],
-            "model_runs": result["runs"]}
+            "model_runs": result["runs"], "step": str(result["step"]), "stl": str(result["stl"])}
 
 
-def answer(session_id: str, answers: list[str], jobs_dir: Path, client=None, log=print) -> dict:
+def answer(session_id: str, answers: list[str], jobs_dir: Path, ask=design.ask_agent, log=print) -> dict:
     session = SESSIONS / session_id
     s = json.loads((session / "session.json").read_text())
     s["answers"].extend(answers)
     (session / "session.json").write_text(json.dumps(s, indent=2))
-    return run(session, jobs_dir, client=client, log=log)
+    return run(session, jobs_dir, ask=ask, log=log)

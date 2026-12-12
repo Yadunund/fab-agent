@@ -1,13 +1,16 @@
-"""The request-to-job pipeline, run with a scripted stand-in for the model.
+"""The request-to-job pipeline, run with a scripted stand-in for the agent.
 
-Everything after the model's replies is real: script execution, printability analysis, slicing,
+Everything after the agent's replies is real: script execution, printability analysis, slicing,
 G-code checks and the job store.
 """
 
 import json
+from pathlib import Path
 from types import SimpleNamespace as NS
 
-from fab_agent import design, pipeline
+import pytest
+
+from fab_agent import agent, design, pipeline
 from fab_agent.job import JobStore
 
 BRACKET = """
@@ -32,69 +35,74 @@ REQUIREMENTS = {
 }
 
 
-def text(t):
-    return NS(type="text", text=t)
+FINISH = {"action": "finish", "summary": "bracket",
+          "checks": [{"requirement": "length", "target": "40", "measured": "40.0", "passed": True}]}
 
 
-def tool(name, inp, i):
-    return NS(type="tool_use", name=name, input=inp, id=f"t{i}")
+class ScriptedAgent:
+    """Answers in order and keeps what it was asked."""
 
-
-SPECS = "M3 screw | head diameter | 5.5 mm | https://example.com/iso4762"
-
-
-class ScriptedClient:
-    def __init__(self, requirements):
-        self.replies = [
-            NS(stop_reason="end_turn", content=[text(SPECS)]),
-            NS(stop_reason="end_turn", content=[text(json.dumps(requirements))]),
-            NS(stop_reason="tool_use", content=[tool("run_build123d", {"code": BRACKET}, 1)]),
-            NS(stop_reason="tool_use", content=[tool("finish", {"summary": "bracket", "checks": [
-                {"requirement": "length", "target": "40", "measured": "40.0", "passed": True}]}, 2)]),
-        ]
+    def __init__(self, *replies):
+        self.replies = list(replies)
         self.calls = []
-        self.beta = NS(messages=NS(create=self._create))
 
-    def _create(self, **kw):
-        self.calls.append(dict(kw, messages=list(kw["messages"])))
-        return self.replies.pop(0)
+    def __call__(self, prompt, system, schema, session=None, **kw):
+        self.calls.append(NS(prompt=prompt, session=session, **kw))
+        return self.replies.pop(0), "s1"
 
 
 def test_request_becomes_a_checked_job(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, "SESSIONS", tmp_path / "sessions")
-    client = ScriptedClient(REQUIREMENTS)
+    ask = ScriptedAgent(REQUIREMENTS, {"action": "run", "code": BRACKET}, FINISH)
     session = pipeline.new_session("a flat bracket with two M3 holes", [])
-    out = pipeline.run(session, tmp_path / "jobs", client=client, log=lambda m: None)
+    out = pipeline.run(session, tmp_path / "jobs", ask=ask, log=lambda m: None)
     assert out["status"] == "ready", out
     job = JobStore(tmp_path / "jobs").get(out["sha256"])
     assert job.settings()["filament_type"] == "PLA"
     assert (tmp_path / "jobs" / out["sha256"] / "part.step").exists()
-    assert client.calls[0]["model"] == "claude-opus-5-5" and client.calls[0]["fallbacks"] == "default"
-    run_result = json.loads(client.calls[3]["messages"][-1]["content"][0]["content"])
+    intake, first, second = ask.calls
+    assert intake.tools == ("WebSearch", "WebFetch") and first.session is None and second.session == "s1"
+    run_result = json.loads(second.prompt.split("\n", 1)[1])
     assert run_result["valid"] and run_result["solids"] == 1 and not run_result["printability_errors"]
     assert run_result["intent_failures"] == []
     assert "hole_d 3.35" in run_result["stdout"]
 
 
+def test_photos_are_readable_by_intake_only(tmp_path):
+    photo = tmp_path / "desk.jpg"
+    photo.write_bytes(b"x")
+    ask = ScriptedAgent(REQUIREMENTS)
+    design.intake("a bracket", photos=[photo], ask=ask)
+    assert "Read" in ask.calls[0].tools and ask.calls[0].read_dirs == (tmp_path,) and str(photo) in ask.calls[0].prompt
+
+
+def test_feedback_revises_the_accepted_design(tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline, "SESSIONS", tmp_path / "sessions")
+    session = pipeline.new_session("a flat bracket with two M3 holes", [])
+    quiet = {"log": lambda m: None}
+    first = pipeline.run(session, tmp_path / "jobs",
+                         ask=ScriptedAgent(REQUIREMENTS, {"action": "run", "code": BRACKET}, FINISH), **quiet)
+    assert Path(first["step"]).exists() and Path(first["stl"]).exists()
+    ask = ScriptedAgent(REQUIREMENTS, {"action": "run", "code": BRACKET}, FINISH)
+    pipeline.answer(session.name, ["it hits the drawer by 6 mm; make it shorter"], tmp_path / "jobs", ask=ask, **quiet)
+    assert "by 6 mm" in ask.calls[0].prompt and BRACKET in ask.calls[1].prompt
+
+
 def test_missing_assembly_method_becomes_a_question(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, "SESSIONS", tmp_path / "sessions")
     req = dict(REQUIREMENTS, assembly_method=None, questions=[])
-    out = pipeline.run(pipeline.new_session("a bracket", []), tmp_path / "jobs", client=ScriptedClient(req),
+    out = pipeline.run(pipeline.new_session("a bracket", []), tmp_path / "jobs", ask=ScriptedAgent(req),
                        log=lambda m: None)
     assert out["status"] == "questions"
     assert any("join" in q for q in out["questions"])
 
 
-def test_finish_is_refused_before_an_acceptable_run(tmp_path):
-    client = ScriptedClient(REQUIREMENTS)
-    client.replies = [
-        NS(stop_reason="tool_use", content=[tool("finish", {"summary": "x", "checks": []}, 1)]),
-        NS(stop_reason="tool_use", content=[tool("run_build123d", {"code": BRACKET}, 2)]),
-        NS(stop_reason="tool_use", content=[tool("finish", {"summary": "x", "checks": []}, 3)]),
-    ]
-    result = design.model(REQUIREMENTS, tmp_path, client=client)
-    refused = client.calls[1]["messages"][-1]["content"][0]
-    assert refused["is_error"] and "No acceptable run" in refused["content"]
+def test_finish_is_refused_until_a_run_is_acceptable_and_every_check_passed(tmp_path):
+    failed = dict(FINISH, checks=[dict(FINISH["checks"][0], passed=False)])
+    ask = ScriptedAgent(FINISH, {"action": "run", "code": BRACKET}, failed, dict(FINISH, checks=[]), FINISH)
+    result = design.model(REQUIREMENTS, tmp_path, ask=ask)
+    assert "no acceptable run" in ask.calls[1].prompt
+    assert "Refused" in ask.calls[3].prompt and "Refused" in ask.calls[4].prompt
     assert result["stl"].exists()
 
 
@@ -110,22 +118,28 @@ def test_script_errors_come_back_to_the_model(tmp_path):
     assert not out["ok"] and "part" in out["error"]
 
 
-def test_looked_up_specs_reach_intake(tmp_path, monkeypatch):
-    monkeypatch.setattr(pipeline, "SESSIONS", tmp_path / "sessions")
-    client = ScriptedClient(REQUIREMENTS)
-    session = pipeline.new_session("a flat bracket with two M3 holes", [])
-    pipeline.run(session, tmp_path / "jobs", client=client, log=lambda m: None)
-    lookup, intake = client.calls[:2]
-    assert {t["name"] for t in lookup["tools"]} == {"web_search", "web_fetch"} and "format" not in lookup["output_config"]
-    assert SPECS in intake["messages"][0]["content"][-1]["text"] and "tools" not in intake
-    assert (session / "specs.txt").read_text() == SPECS
+def fake_claude(tmp_path, monkeypatch, body):
+    exe = tmp_path / "claude"
+    exe.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > {tmp_path}/args\ncat > {tmp_path}/stdin\n{body}\n")
+    exe.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
 
 
-def test_a_paused_lookup_resumes_in_its_container():
-    client = ScriptedClient(REQUIREMENTS)
-    paused = [NS(type="server_tool_use", name="web_search", input={}, id="s1")]
-    client.replies = [NS(stop_reason="pause_turn", content=paused, container=NS(id="c1")),
-                      NS(stop_reason="end_turn", content=[text("a"), text("b")])]
-    assert design.lookup_specs("a D455 mount", client=client) == "ab"
-    assert client.calls[1]["messages"][-1] == {"role": "assistant", "content": paused}
-    assert client.calls[1]["container"] == "c1"
+def test_the_agent_starts_clean_with_only_the_named_tools(tmp_path, monkeypatch):
+    fake_claude(tmp_path, monkeypatch, """echo '{"is_error": false, "structured_output": {"a": 1}, "session_id": "x"}'""")
+    assert agent.ask("hello", "sys", {"type": "object"}, tools=("WebSearch",)) == ({"a": 1}, "x")
+    args = (tmp_path / "args").read_text().split("\n")
+    assert {"--safe-mode", "--restricted", "--strict-mcp-config"} <= set(args)
+    assert args[args.index("--tools") + 1] == args[args.index("--allowedTools") + 1] == "WebSearch"
+    assert (tmp_path / "stdin").read_text() == "hello"
+    agent.ask("hello", "sys", {"type": "object"})
+    args = (tmp_path / "args").read_text().split("\n")
+    assert args[args.index("--tools") + 1] == "" and "--allowedTools" not in args
+
+
+@pytest.mark.parametrize("body", ["echo not signed in >&2; exit 1",
+                                  """echo '{"is_error": true, "subtype": "error", "result": "limit"}'"""])
+def test_an_agent_failure_is_an_error(tmp_path, monkeypatch, body):
+    fake_claude(tmp_path, monkeypatch, body)
+    with pytest.raises(agent.AgentError, match="not signed in|limit"):
+        agent.ask("hello", "sys", {"type": "object"})

@@ -1,6 +1,6 @@
 <h1 align="center">fab-agent</h1>
 
-<p align="center"><b>Describe a part in a sentence. Approve it. Print it.</b></p>
+<p align="center"><b>Describe a part. fab-agent designs it. You approve the print.</b></p>
 
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-c4420f"></a>
@@ -11,23 +11,31 @@
   <img alt="Environment: pixi" src="https://img.shields.io/badge/env-pixi-22252a">
 </p>
 
-<p align="center">
-  <img src="assets/hero.png" width="880" alt="A part modelled and sliced for the A1, reviewed on the phone page with an Approve and print button, then approved and printing">
-</p>
+- 🤖 **Works with other agents.** An agent asks for a part, gets STEP and STL back, tests it, and replies with what to change.
+- 🗣️ **Asks only what it must.** Claude agents turn the request into checkable requirements and look up datasheets themselves; you are asked for choices, such as how the part is fastened.
+- 🧪 **Every model is run and checked.** One valid solid that matches its declared intent, printability by [augura](https://github.com/pzfreo/augura), and holes sized for 20 real mating parts.
+- 🔒 **Nothing prints without you.** You approve the exact file, in the terminal or on a web page; the A1 starts only that file, and only when it is idle.
 
-- 🗣️ **Plain-language requests.** Claude Opus 5.5 turns the request into checkable requirements, asks only what blocks it (a missing dimension, the joining method), then writes the part in [build123d](https://github.com/gumyr/build123d).
-- 🧪 **Every model is executed and checked.** One valid solid, [augura](https://github.com/pzfreo/augura) printability (overhangs, walls, bed fit), and holes sized for 20 real mating parts: screws, heat-set inserts, bearings, V-slot, Raspberry Pi.
-- 🔒 **Nothing prints without you.** You approve the exact file, in the terminal or on a web page that also works on a phone; the A1 starts it only if the file on the printer has the approved md5, and only when the printer is idle.
+### Use it from your own agent
+
+```bash
+python -m fab_agent make "Design a mount for ..."   # JSON: session, step, stl
+python -m fab_agent answer SESSION "It hits the drawer when that opens; make it 6 mm shorter"
+```
+
+`answer` revises the accepted design instead of starting over. The loop, the output fields and what stays with the
+person are printed by `--help`.
 
 ## Try it
 
-Linux x86-64 with [pixi](https://pixi.sh), `xvfb-run` and a C compiler.
+Linux x86-64 with [pixi](https://pixi.sh), [Claude Code](https://claude.com/claude-code), `xvfb-run` and a C compiler.
+No API key is needed.
 
 ```bash
 git clone https://github.com/Yadunund/fab-agent && cd fab-agent
 pixi run setup          # OrcaSlicer 2.5.3 + A1 profiles, printer client, mock A1
 pixi run test
-ant auth login          # or: export ANTHROPIC_API_KEY=...
+claude                  # sign in once; fab-agent runs its designers through Claude Code
 pixi run -e cad python -m fab_agent make "bracket for 2020 extrusion, two M5 holes 20 mm apart, 4 mm thick"
 pixi run -e cad python -m fab_agent serve --printer mock      # open http://127.0.0.1:8800
 ```
@@ -39,7 +47,7 @@ If the request leaves something open, `make` prints the questions and a session 
 
 <table>
 <tr>
-<td align="center"><img src="assets/part-render.png" width="360" alt="Slicer render of the hole-plate test part"><br>Slicer render of a test part (holes 3–10 mm)</td>
+<td align="center"><img src="assets/review.png" width="560" alt="A test part sliced, reviewed on the web page with an Approve and print button, then approved and printing on the mock printer"><br>Review, approve, print (test part on the mock A1)</td>
 <td align="center"><img src="assets/phone-jobs.png" width="240" alt="Job list with check status per job"><br>Job list: each job's checks and approval at a glance</td>
 </tr>
 </table>
@@ -56,11 +64,11 @@ from a printed tolerance coupon.
 
 ```mermaid
 flowchart LR
-  R["request<br>+ photos"] --> I["intake<br>requirements or questions"]
+  R["request + photos<br>from you or an agent"] --> I["intake agent<br>datasheets, requirements"]
   I -- questions --> P(("you"))
   P -- answers --> I
-  I --> M["model<br>build123d via tool loop"]
-  M -- "run: solid, augura, measurements" --> M
+  I --> M["design agent<br>build123d scripts"]
+  M -- "run: solid, intent, augura" --> M
   M --> S["slice<br>OrcaSlicer CLI, A1 profile"]
   S --> G["G-code checks<br>temps, volume, travel, md5"]
   G --> U["terminal or web page<br>Approve and print"]
@@ -69,6 +77,7 @@ flowchart LR
 
 The part keeps the orientation it was modelled in: the slicer wrapper places it at the bed centre and turns
 OrcaSlicer's auto-arrange and auto-orient off. Each request lives in a session under `out/sessions/`.
+Both agents run without your settings, hooks or MCP servers; the designer has no tools at all.
 
 ## Safety checks before approval
 

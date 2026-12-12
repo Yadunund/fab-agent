@@ -11,7 +11,7 @@
   python -m fab_agent make "REQUEST" [--photo FILE ...]
       design, slice and check a part from a text request; prints questions or the job awaiting approval
   python -m fab_agent answer SESSION "ANSWER" [...]
-      answer a session's questions and continue
+      answer a session's questions, or send feedback on a finished part, and continue
 """
 
 from __future__ import annotations
