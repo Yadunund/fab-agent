@@ -2,7 +2,7 @@
 
 The part is placed at the bed centre here and the slicer is run with arrange and auto-orient off,
 so the orientation chosen when modelling is the orientation printed (Arrange would otherwise turn
-long parts to the Y axis on this bed-slinger). The build plate is always named: the CLI default
+long parts to the Y axis on this printer whose bed moves). The build plate is always named: the CLI default
 is the Cool Plate, which heats the bed for the wrong surface.
 """
 

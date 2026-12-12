@@ -1,4 +1,4 @@
-"""Harness: checks, the approval guard and the phone page, end to end against the mock A1."""
+"""Checks, the approval guard and the web page, end to end against the mock A1."""
 
 import dataclasses
 import io

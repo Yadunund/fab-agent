@@ -95,6 +95,9 @@ def test_missing_assembly_method_becomes_a_question(tmp_path, monkeypatch):
                        log=lambda m: None)
     assert out["status"] == "questions"
     assert any("join" in q for q in out["questions"])
+    req["questions"] = ["How should the M2.5 screws hold the board? I propose through bolts."]
+    out = pipeline.run(pipeline.new_session("a bracket", []), tmp_path / "jobs", ask=ScriptedAgent(req), log=lambda m: None)
+    assert len(out["questions"]) == 1
 
 
 def test_finish_is_refused_until_a_run_is_acceptable_and_every_check_passed(tmp_path):
@@ -106,9 +109,33 @@ def test_finish_is_refused_until_a_run_is_acceptable_and_every_check_passed(tmp_
     assert result["stl"].exists()
 
 
+def test_a_requirement_that_cannot_be_met_becomes_a_question(tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline, "SESSIONS", tmp_path / "sessions")
+    failed = dict(FINISH, checks=[{"requirement": "length", "target": "400", "measured": "bed is 256 mm", "passed": False}])
+    ask = ScriptedAgent(REQUIREMENTS, {"action": "run", "code": BRACKET}, failed, failed)
+    out = pipeline.run(pipeline.new_session("a bracket", []), tmp_path / "jobs", ask=ask, log=lambda m: None)
+    assert out["status"] == "questions" and "bed is 256 mm" in out["questions"][0]
+
+
 def test_a_part_without_intent_is_not_accepted(tmp_path):
     out = design.run_script(BRACKET.replace("intent = {", "_unused = {"), tmp_path, 1)
     assert out["ok"] and out["intent_failures"] and "no design intent" in out["intent_failures"][0]
+
+
+def test_an_open_mesh_is_retried_finer_then_refused(tmp_path, monkeypatch):
+    import build123d as bd
+    from fab_agent import cad_runner
+    part, tried, export = bd.Box(5, 5, 5), [], bd.export_stl
+
+    def flaky(p, path, tolerance, **kw):
+        tried.append(tolerance)
+        export(p if tolerance <= closes_at else p.faces()[0], path, tolerance=tolerance, **kw)
+
+    monkeypatch.setattr(bd, "export_stl", flaky)
+    closes_at = 0.005
+    assert cad_runner.export_mesh(part, tmp_path / "p.stl") and tried == [0.01, 0.005]
+    closes_at = 0
+    assert not cad_runner.export_mesh(part, tmp_path / "p.stl")
 
 
 def test_script_errors_come_back_to_the_model(tmp_path):
@@ -118,7 +145,67 @@ def test_script_errors_come_back_to_the_model(tmp_path):
     assert not out["ok"] and "part" in out["error"]
 
 
+SCHEMA = {"type": "object", "required": ["a"], "properties": {"a": {"type": "integer"}}}
+
+
+def test_any_command_can_be_the_agent(tmp_path, monkeypatch):
+    """Prompt on stdin, answer on stdout: an invalid answer goes back, and the conversation is carried along."""
+    exe = tmp_path / "my-agent"
+    exe.write_text(f"""#!/bin/sh
+n=$(ls {tmp_path}/in* 2>/dev/null | wc -l); cat > {tmp_path}/in$n
+if [ $n = 0 ]; then echo 'Sure: {{"a": "one"}}'; else echo 'Here you go:'; echo '```json'; echo '{{"a": '$n'}}'; echo '```'; fi
+""")
+    exe.chmod(0o755)
+    monkeypatch.setenv("FAB_AGENT", f"{exe} --flag")
+    answer, session = agent.ask("hello", "sys", SCHEMA)
+    assert answer == {"a": 1} and "not valid" in (tmp_path / "in1").read_text()
+    assert agent.ask("again", "sys", SCHEMA, session=session)[0] == {"a": 2}
+    third = (tmp_path / "in2").read_text()
+    assert "hello" in third and "again" in third and third.startswith("sys")
+
+
+def test_an_agent_that_never_answers_validly_is_an_error(monkeypatch):
+    monkeypatch.setenv("FAB_AGENT", "echo nothing useful")
+    with pytest.raises(agent.AgentError, match="no valid answer"):
+        agent.ask("hello", "sys", SCHEMA)
+    monkeypatch.setenv("FAB_AGENT", "no-such-agent-here")
+    with pytest.raises(agent.AgentError, match="FAB_AGENT"):
+        agent.ask("hello", "sys", SCHEMA)
+
+
+def test_make_prints_only_json_and_reports_failures_as_json(tmp_path, monkeypatch, capsys):
+    from fab_agent import __main__ as cli
+    monkeypatch.setattr(pipeline, "SESSIONS", tmp_path / "sessions")
+    monkeypatch.setenv("FAB_AGENT", "false")
+    assert cli.main(["make", "a bracket"]) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["status"] == "error" and out["session"] and "false exited" in out["error"]
+    assert cli.main(["make", "a bracket", "--photo", str(tmp_path / "missing.jpg")]) == 1
+    assert "missing.jpg" in json.loads(capsys.readouterr().out)["error"]
+
+
+def test_an_agent_script_beside_the_caller_is_found(tmp_path, monkeypatch):
+    (tmp_path / "mine.sh").write_text("#!/bin/sh\necho '{\"a\": 3}'\n")
+    (tmp_path / "mine.sh").chmod(0o755)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("FAB_AGENT", "./mine.sh")
+    assert agent.ask("hello", "sys", SCHEMA)[0] == {"a": 3}
+
+
+def test_the_installed_agent_is_found(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("FAB_AGENT", raising=False)
+    with pytest.raises(agent.AgentError, match="FAB_AGENT"):
+        agent.agent_command()
+    (tmp_path / "codex").write_text("#!/bin/sh\n")
+    (tmp_path / "codex").chmod(0o755)
+    assert agent.agent_command()[:2] == ["codex", "exec"]
+    monkeypatch.setenv("FAB_AGENT", "my-agent --flag 'a b'")
+    assert agent.agent_command() == ["my-agent", "--flag", "a b"]
+
+
 def fake_claude(tmp_path, monkeypatch, body):
+    monkeypatch.delenv("FAB_AGENT", raising=False)
     exe = tmp_path / "claude"
     exe.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > {tmp_path}/args\ncat > {tmp_path}/stdin\n{body}\n")
     exe.chmod(0o755)

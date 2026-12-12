@@ -1,4 +1,4 @@
-"""The printer protocol (mock A1 + printer client), checked end to end."""
+"""The printer client against the mock A1: upload, guarded start, stop."""
 
 import json
 import socket

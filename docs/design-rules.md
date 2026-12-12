@@ -20,8 +20,8 @@ A build with no intent, or one that differs from it, is not exported, sliced or 
 solid count and printability checks cannot see a feature built in the wrong place; only the designer's intent
 can.
 
-*Why:* a part whose two ribs are both shifted the same way is still valid, solid and printable. Only the
-declared symmetry shows that it is wrong.
+*Why:* a part whose two ribs are both shifted 4 mm the same way is still valid, solid and printable. Only the declared
+symmetry shows that it is wrong.
 
 ## Build centred features centred
 
@@ -30,7 +30,7 @@ Sketch on the feature's own centre plane and extrude with `both=True`, or place 
 `Plane.XZ`'s normal is −Y, so `Plane.XZ.offset(d)` moves to y = −d while `extrude(amount=...)` grows toward −Y,
 and the two errors do not cancel.
 
-*Why:* combining the two puts both ribs off centre the same way.
+*Why:* combining the two puts both ribs off centre the same way (`tests/test_intent.py` has an example).
 
 ## Print and fit
 

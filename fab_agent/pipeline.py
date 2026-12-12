@@ -18,6 +18,7 @@ from fab_agent.slicer import PrintPreferences, slice_part
 
 ROOT = Path(__file__).resolve().parents[1]
 SESSIONS = ROOT / "out" / "sessions"
+JOINING = ("assembl", "join", "insert", "captive", "screws hold", "through bolt", "snap fit", "glue")   # words of a joining question
 
 
 def new_session(request: str, photos: list[Path]) -> Path:
@@ -37,7 +38,7 @@ def run(session: Path, jobs_dir: Path, ask=design.ask_agent, log=print) -> dict:
     photos = [session / "photos" / n for n in s["photos"]]
     log("intake: reading the request and looking up published specs")
     req = design.intake(s["request"], s["answers"], photos, ask=ask)
-    if req["assembly_method"] is None and not any("assembl" in q.lower() or "join" in q.lower() for q in req["questions"]):
+    if req["assembly_method"] is None and not any(w in q.lower() for q in req["questions"] for w in JOINING):
         req["questions"].append("How should this part join the parts around it (heat-set inserts, captive nuts, "
                                 "self-tapping screws, through bolts, print-in-place, snap fit, glue, single part)?")
     (session / "requirements.json").write_text(json.dumps(req, indent=2))
@@ -46,7 +47,10 @@ def run(session: Path, jobs_dir: Path, ask=design.ask_agent, log=print) -> dict:
 
     log(f"model: designing {req['part_name']}")
     part = session / "part.py"
-    result = design.model(req, session / "model", previous=part.read_text() if part.exists() else None, ask=ask)
+    try:
+        result = design.model(req, session / "model", previous=part.read_text() if part.exists() else None, ask=ask)
+    except design.Conflict as conflict:
+        return {"status": "questions", "session": session.name, "questions": conflict.questions, "requirements": req}
     (session / "design.json").write_text(json.dumps(result["finish"], indent=2))
     part.write_text(result["code"])
 
@@ -63,6 +67,7 @@ def run(session: Path, jobs_dir: Path, ask=design.ask_agent, log=print) -> dict:
     log("checks: " + ("pass" if report["passed"] else "; ".join(report["failures"])))
     return {"status": "ready" if report["passed"] else "checks_failed", "session": session.name, "sha256": job.sha256,
             "failures": report["failures"], "estimates": job.estimates(), "design_checks": result["finish"]["checks"],
+            "warnings": result["finish"]["warnings"],
             "model_runs": result["runs"], "step": str(result["step"]), "stl": str(result["stl"])}
 
 

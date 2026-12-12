@@ -7,11 +7,14 @@ refuse unless the file on the printer has the approved plate md5.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
+import socket
 import subprocess
 import tempfile
+import time
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,10 +50,39 @@ def target(name: str, config: Path = CONFIG) -> Target:
     """`mock`, or a named printer from printers.toml (kept out of git: it holds the LAN access code)."""
     if name == "mock":
         return MOCK
-    data = tomllib.loads(config.read_text())
-    entry = data["printer"][name]
+    if not config.exists():
+        raise RuntimeError("no printers.toml: copy printers.example.toml to printers.toml and fill it in")
+    entry = tomllib.loads(config.read_text()).get("printer", {}).get(name)
+    if entry is None:
+        raise RuntimeError(f"printers.toml has no [printer.{name}]")
     code = entry.get("access_code") or os.environ[entry["access_code_env"]]
     return Target(name=name, ip=entry["ip"], serial=entry["serial"], access_code=code, model=entry.get("model", "a1"))
+
+
+@contextlib.contextmanager
+def mock_running():
+    """The mock A1 on this machine while the block runs; one that is already up, or not built, is left as it is."""
+    exe = ROOT / ".tools/bin/fakebambu"
+    with socket.socket() as s:
+        up = s.connect_ex((MOCK.ip, MOCK.mqtt_port)) == 0
+    if up or not exe.exists():
+        yield
+        return
+    with tempfile.TemporaryDirectory() as data:
+        proc = subprocess.Popen([str(exe), "-model", MOCK.model, "-serial", MOCK.serial, "-access-code", MOCK.access_code,
+                                 "-mqtt-port", str(MOCK.mqtt_port), "-ftp-port", str(MOCK.ftps_port), "-preview-port", "16000",
+                                 "-ftp-passive-port-start", "51000", "-no-discovery", "-interface", MOCK.ip,
+                                 "-data-dir", data, "-log-level", "warn"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            for _ in range(100):
+                with socket.socket() as s:
+                    if s.connect_ex((MOCK.ip, MOCK.mqtt_port)) == 0:
+                        break
+                time.sleep(0.1)
+            yield
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
 
 
 class SendRefused(RuntimeError):

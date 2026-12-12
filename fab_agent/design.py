@@ -1,4 +1,4 @@
-"""From a text request (and optional photos) to a modelled, printable part, designed by Claude agents.
+"""From a text request (and optional photos) to a modelled, printable part, designed by coding agents.
 
 intake: an agent looks up the published specs of every real product the request names, then turns the request
 into a requirement set, or returns the questions only the person can answer (missing or conflicting dimensions,
@@ -105,7 +105,7 @@ build123d (Python) code. Answer with action "run" and a complete script in `code
             "material_at": {"left rib": (x, y, z)},  # a point inside every feature that must exist
             "empty_at": {"M3 hole": (x, y, z)}}      # a point inside every hole, slot or pocket
 Every run is checked against it; a part that does not match its intent is not accepted. You get back
-validity, solid count, bounding box, volume, intent failures, printability errors and warnings, and anything
+validity, whether the mesh is watertight, solid count, bounding box, volume, intent failures, printability errors and warnings, and anything
 your script printed. Use print() in the script to measure
 features you need to verify (for example hole diameters via edges or faces).
 
@@ -120,9 +120,11 @@ Design rules:
   normal is -Y, so the two disagree in sign there.
 - Use the joining method the requirements name (bd_warehouse fasteners and its InsertHole/ClearanceHole helpers
   are available).
-- Iterate until the run is valid, one solid, matches its intent, has no printability errors, and every
+- Iterate until the run is valid, one solid with a watertight mesh, matches its intent, has no printability errors, and every
   requirement is verified by a printed measurement. Then answer with action "finish": a summary, and in `checks` each
-  requirement, its target, the measured value and pass or fail. The last acceptable run is the part that is kept.
+  requirement, its target, the measured value and pass or fail. Never mark a check passed that is not: when
+  requirements conflict, report the one that cannot be met as failed, with the reason and your proposal in
+  `measured`, and the person is asked. The last acceptable run is the part that is kept.
 - You have no tools: the script is run for you and its result is the next message."""
 
 MODEL_SCHEMA = {
@@ -136,6 +138,14 @@ MODEL_SCHEMA = {
             "properties": {"requirement": {"type": "string"}, "target": {"type": "string"},
                            "measured": {"type": "string"}, "passed": {"type": "boolean"}}}}},
 }
+
+
+class Conflict(RuntimeError):
+    """The designer holds that the requirements cannot all be met; `questions` say which, for the person to decide."""
+
+    def __init__(self, questions: list[str]):
+        super().__init__("; ".join(questions))
+        self.questions = questions
 
 
 def run_script(code: str, work: Path, n: int) -> dict:
@@ -157,7 +167,8 @@ def run_script(code: str, work: Path, n: int) -> dict:
 
 
 def model(requirements: dict, work: Path, previous: str | None = None, ask=ask_agent) -> dict:
-    """Returns {'stl', 'step', 'code', 'finish', 'runs'}; raises RuntimeError when no acceptable part results.
+    """Returns {'stl', 'step', 'code', 'finish', 'runs'}; raises Conflict when the designer reports the same
+    requirement as failed twice without a new run, RuntimeError when no acceptable part results.
 
     `previous` is the script of an earlier accepted design of this part, to be revised rather than redrawn.
     """
@@ -165,7 +176,7 @@ def model(requirements: dict, work: Path, previous: str | None = None, ask=ask_a
     if previous:
         message += f"\n\nThe accepted design so far. Keep what the requirements do not change:\n{previous}"
     session = last_good = None
-    runs = 0
+    runs, stuck = 0, None
     for _ in range(MAX_MODEL_TURNS):
         reply, session = ask(message, MODEL_SYSTEM, MODEL_SCHEMA, session=session, effort="high")
         if reply["action"] == "run":
@@ -173,17 +184,25 @@ def model(requirements: dict, work: Path, previous: str | None = None, ask=ask_a
                 message = "Refused: action run needs the complete script in `code`."
                 continue
             runs += 1
+            stuck = None
             out = run_script(reply["code"], work, runs)
-            if (out.get("ok") and out.get("valid") and out.get("solids") == 1 and not out.get("intent_failures")
+            if (out.get("ok") and out.get("valid") and out.get("solids") == 1 and out.get("watertight_mesh") and not out.get("intent_failures")
                     and not out.get("printability_errors")):
-                last_good = {"code": reply["code"], "run_dir": out["run_dir"]}
+                last_good = {"code": reply["code"], "run_dir": out["run_dir"],
+                             "warnings": [f"{w['kind']}: {w['message']}" for w in out.get("printability_warnings", [])]}
             message = "Result of the run:\n" + json.dumps(out)
         elif last_good is None:
-            message = "Refused: no acceptable run yet (valid, one solid, matches its intent, no printability errors)."
+            message = "Refused: no acceptable run yet (valid, one solid, watertight mesh, matches its intent, no printability errors)."
         elif not reply.get("checks") or not all(c["passed"] for c in reply["checks"]):
+            failed = [f"{c['requirement']} (wanted: {c['target']}) is not met: {c['measured']}. What should change?"
+                      for c in reply.get("checks") or [] if not c["passed"]]
+            if failed and stuck is not None:
+                raise Conflict(failed)
+            stuck = failed or None
             message = "Refused: every requirement needs a check that passed; fix the design before finishing."
         else:
             d = Path(last_good["run_dir"])
             return {"stl": d / "part.stl", "step": d / "part.step", "code": last_good["code"],
-                    "finish": {"summary": reply.get("summary", ""), "checks": reply["checks"]}, "runs": runs}
+                    "finish": {"summary": reply.get("summary", ""), "checks": reply["checks"],
+                               "warnings": last_good["warnings"]}, "runs": runs}
     raise RuntimeError(f"no acceptable part after {runs} runs")

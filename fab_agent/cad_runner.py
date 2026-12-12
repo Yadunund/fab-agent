@@ -14,6 +14,18 @@ import traceback
 from pathlib import Path
 
 BUILD_VOLUME = (256.0, 256.0, 256.0)
+MESH_TOLERANCES_MM = (0.01, 0.005, 0.002)
+
+
+def export_mesh(part, path: Path) -> bool:
+    """Export the STL; True when it is closed. The mesher can skip tiny faces at one tolerance and not at a finer one."""
+    import build123d as bd
+    import trimesh
+    for tolerance in MESH_TOLERANCES_MM:
+        bd.export_stl(part, str(path), tolerance=tolerance, angular_tolerance=0.1)
+        if trimesh.load(path).is_watertight:
+            return True
+    return False
 
 
 def run(script: Path, out_dir: Path) -> dict:
@@ -33,7 +45,7 @@ def run(script: Path, out_dir: Path) -> dict:
     bb = part.bounding_box()
     out_dir.mkdir(parents=True, exist_ok=True)
     bd.export_step(part, str(out_dir / "part.step"))
-    bd.export_stl(part, str(out_dir / "part.stl"), tolerance=0.01, angular_tolerance=0.1)
+    watertight = export_mesh(part, out_dir / "part.stl")
     from fab_agent.intent import check as check_intent
     intent_failures = check_intent(part, namespace.get("intent"))
     report = augura.analyze(part, build_volume=BUILD_VOLUME, nozzle=0.4, min_perimeters=2)
@@ -41,6 +53,7 @@ def run(script: Path, out_dir: Path) -> dict:
     return {
         "ok": True,
         "valid": bool(part.is_valid),
+        "watertight_mesh": watertight,
         "solids": len(solids),
         "bbox_min_mm": [round(bb.min.X, 3), round(bb.min.Y, 3), round(bb.min.Z, 3)],
         "bbox_size_mm": [round(bb.size.X, 3), round(bb.size.Y, 3), round(bb.size.Z, 3)],

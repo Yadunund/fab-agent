@@ -1,4 +1,4 @@
-"""Operator page, usable on a computer or a phone: review a sliced job, approve it, follow the printer.
+"""Review page, usable on a computer or a phone: review a sliced job, approve it, follow the printer.
 
 Approving records the approval for the job's exact sha256 and sends it to the configured printer.
 The approve control is only rendered when every check passed; the server refuses otherwise too.
@@ -7,6 +7,7 @@ The approve control is only rendered when every check passed; the server refuses
 from __future__ import annotations
 
 import html
+import json
 import os
 from pathlib import Path
 
@@ -28,7 +29,7 @@ body{margin:0;background:var(--canvas);color:var(--ink);font:16px/1.5 var(--font
 main{max-width:1100px;margin:0 auto;padding:16px}
 .block{background:var(--surface);border:1px solid var(--ink);border-radius:var(--radius);padding:12px 16px;margin-bottom:16px}
 .title{display:grid;grid-template-columns:1fr;gap:4px;font-family:var(--font-display)}
-@media(min-width:600px){.title{grid-template-columns:1fr auto}}
+@media(min-width:600px){.title{grid-template-columns:minmax(0,2fr) minmax(0,1fr)}.title>:nth-child(even){text-align:right}}
 .title h1{overflow-wrap:anywhere}
 .title h1{margin:0;font-size:28px;line-height:1.1}
 .mono{font-family:var(--font-mono);font-variant-numeric:tabular-nums}
@@ -56,10 +57,25 @@ def page(title: str, body: str) -> HTMLResponse:
 <script>{{
 const el=document.getElementById('printer');
 async function poll(){{try{{const r=await fetch('/api/status');const s=await r.json();
-el.textContent=s.error?('printer: '+s.error):('printer: '+s.gcode_state+(s.mc_percent!=null?' '+s.mc_percent+'%':''));}}
+el.title=s.error||'';el.textContent=s.error?'printer: not reachable':('printer: '+s.gcode_state+(s.mc_percent!=null?' '+s.mc_percent+'%':''));}}
 catch(e){{el.textContent='printer: unreachable';}}}}
 if(el){{poll();setInterval(poll,5000);}}
 }}</script></body></html>""")
+
+
+def display_name(job) -> str:
+    """What the part is called in its requirements, or the job file's name."""
+    req = job.path.parent / "requirements.json"
+    return json.loads(req.read_text())["part_name"] if req.exists() else job.name
+
+
+def design_warnings(job) -> dict[str, list[str]]:
+    """What the printability analysis flagged without refusing the part, by kind."""
+    design = job.path.parent / "design.json"
+    found: dict[str, list[str]] = {}
+    for w in json.loads(design.read_text()).get("warnings", []) if design.exists() else []:
+        found.setdefault(w.split(":")[0], []).append(w.split(": ", 1)[-1])
+    return found
 
 
 def create_app(jobs_dir: Path, printer_target: Target | str = "mock", approver: str = "person") -> FastAPI:
@@ -72,7 +88,7 @@ def create_app(jobs_dir: Path, printer_target: Target | str = "mock", approver: 
     def title_block(name: str, sub: str) -> str:
         return (f'<div class="block title"><h1>{html.escape(name)}</h1>'
                 f'<span id="printer" class="mono quiet">printer: …</span>'
-                f'<span class="quiet">{html.escape(sub)}</span><span class="quiet">{html.escape(printer_name)}</span></div>')
+                f'<span class="quiet">{html.escape(sub)}</span><span class="quiet">{"simulated printer" if printer_name == "mock" else html.escape(printer_name)}</span></div>')
 
     @app.get("/", response_class=HTMLResponse)
     def index():
@@ -81,7 +97,7 @@ def create_app(jobs_dir: Path, printer_target: Target | str = "mock", approver: 
             rep = store.report(j) or {}
             state = "good" if store.approval(j) else ("good" if rep.get("passed") else "bad")
             label = "approved" if store.approval(j) else ("checks pass" if rep.get("passed") else "checks fail")
-            rows.append(f'<tr><td><a href="/job/{j.sha256}">{html.escape(j.name)}</a><div class="quiet mono">{j.sha256[:12]}</div></td>'
+            rows.append(f'<tr><td><a href="/job/{j.sha256}">{html.escape(display_name(j))}</a><div class="quiet mono">{j.sha256[:12]}</div></td>'
                         f'<td class="n"><span class="pill {state}">{label}</span></td></tr>')
         body = title_block("Jobs", f"{len(rows)} sliced") + f'<div class="block"><table>{"".join(rows) or "<tr><td>No jobs yet.</td></tr>"}</table></div>'
         return page("fab-agent jobs", body)
@@ -96,7 +112,9 @@ def create_app(jobs_dir: Path, printer_target: Target | str = "mock", approver: 
         s, e = j.settings(), j.estimates()
         approval = store.approval(j)
         fails = "".join(f'<tr><td><span class="pill bad">fail</span> {html.escape(f)}</td></tr>' for f in rep.get("failures", []))
-        checks = fails or '<tr><td><span class="pill good">pass</span> all checks</td></tr>'
+        checks = fails or '<tr><td><span class="pill good">pass</span> print file checks</td></tr>'
+        checks += "".join(f'<tr><td><span class="pill warn">look</span> {html.escape(kind.replace("_", " "))} &times; {len(w)}: '
+                          f'{html.escape(w[0])}</td></tr>' for kind, w in design_warnings(j).items())
         rows = [("Material", s.get("filament_settings_id")), ("Process", s.get("print_settings_id")),
                 ("Plate", s.get("curr_bed_type")), ("Print time", f'{e["print_time_min"]} min'),
                 ("Filament", f'{e["filament_g"]} g'), ("Max nozzle", f'{rep.get("max_nozzle_c")} °C'),
@@ -111,11 +129,11 @@ def create_app(jobs_dir: Path, printer_target: Target | str = "mock", approver: 
                       f'<button class="approve" type="submit">Approve and print {j.sha256[:8]}</button></form>')
         else:
             action = '<div class="block"><span class="pill bad">cannot be approved</span> fix the failed checks first</div>'
-        body = (title_block(j.name, f"job {j.sha256[:12]}") + action +
+        body = (title_block(display_name(j), f"job {j.sha256[:12]}") + action +
                 f'<div class="grid"><div class="block"><img alt="sliced plate" src="/job/{j.sha256}/preview.png"></div>'
                 f'<div><div class="block"><table>{checks}</table></div><div class="block"><table>{info}</table></div></div></div>'
                 '<p><a href="/">All jobs</a></p>')
-        return page(j.name, body)
+        return page(display_name(j), body)
 
     @app.get("/job/{sha}/preview.png")
     def preview(sha: str):

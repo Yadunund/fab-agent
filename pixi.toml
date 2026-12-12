@@ -24,6 +24,7 @@ fastapi = "*"
 uvicorn = "*"
 httpx = "*"
 python-multipart = "*"
+jsonschema = "*"
 pydantic = ">=2"
 matplotlib = "*"
 pillow = "*"
@@ -45,4 +46,5 @@ printer = { features = ["printer"], no-default-feature = true }
 
 [tasks]
 setup = "scripts/setup.sh"
+fab = "pixi run -e cad python -m fab_agent"
 test = "pixi run -e cad python -m pytest -q tests"

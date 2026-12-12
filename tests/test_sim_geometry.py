@@ -1,4 +1,4 @@
-"""Slicing and toolpaths, checked through their outputs."""
+"""Slicing keeps the part, the printer and the filament it was given, and toolpaths reproduce hole sizes."""
 
 import json
 import shutil

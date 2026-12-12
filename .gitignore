@@ -7,3 +7,4 @@ out/
 sim/fitcases/reference/
 jobs/
 printers.toml
+result.json
