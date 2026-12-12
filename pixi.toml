@@ -24,6 +24,8 @@ fastapi = "*"
 uvicorn = "*"
 httpx = "*"
 python-multipart = "*"
+anthropic = ">=1"
+pydantic = ">=2"
 
 [feature.printer.dependencies]
 go = "*"

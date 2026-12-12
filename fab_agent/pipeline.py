@@ -1,0 +1,72 @@
+"""End to end: request → requirements → model → slice → checks → job awaiting approval.
+
+A session keeps the request, photos and answers so questions can be answered in later calls.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import uuid
+from pathlib import Path
+
+from fab_agent import design
+from fab_agent.gcode_check import check
+from fab_agent.job import JobStore
+from fab_agent.slicer import PrintPreferences, slice_part
+
+ROOT = Path(__file__).resolve().parents[1]
+SESSIONS = ROOT / "out" / "sessions"
+
+
+def new_session(request: str, photos: list[Path]) -> Path:
+    d = SESSIONS / uuid.uuid4().hex[:10]
+    (d / "photos").mkdir(parents=True)
+    kept = []
+    for p in photos:
+        dest = d / "photos" / p.name
+        shutil.copy2(p, dest)
+        kept.append(dest.name)
+    (d / "session.json").write_text(json.dumps({"request": request, "photos": kept, "answers": []}, indent=2))
+    return d
+
+
+def run(session: Path, jobs_dir: Path, client=None, log=print) -> dict:
+    s = json.loads((session / "session.json").read_text())
+    photos = [session / "photos" / n for n in s["photos"]]
+    log("intake: reading the request")
+    req = design.intake(s["request"], s["answers"], photos, client=client)
+    if req["assembly_method"] is None and not any("assembl" in q.lower() or "join" in q.lower() for q in req["questions"]):
+        req["questions"].append("How should this part join the parts around it (heat-set inserts, captive nuts, "
+                                "self-tapping screws, through bolts, print-in-place, snap fit, glue, single part)?")
+    (session / "requirements.json").write_text(json.dumps(req, indent=2))
+    if req["questions"]:
+        return {"status": "questions", "session": session.name, "questions": req["questions"], "requirements": req}
+
+    log(f"model: designing {req['part_name']}")
+    result = design.model(req, session / "model", client=client)
+    (session / "design.json").write_text(json.dumps(result["finish"], indent=2))
+    (session / "part.py").write_text(result["code"])
+
+    prefs = PrintPreferences(**req["print"])
+    log(f"slice: {prefs.material}, {prefs.strength}, {prefs.fineness}")
+    sliced = slice_part(result["stl"], session / "slice", prefs)
+    store = JobStore(jobs_dir)
+    job = store.add(sliced)
+    report = check(job, prefs.material)
+    store.save_report(job, report)
+    shutil.copy2(session / "requirements.json", jobs_dir / job.sha256 / "requirements.json")
+    shutil.copy2(session / "design.json", jobs_dir / job.sha256 / "design.json")
+    shutil.copy2(result["step"], jobs_dir / job.sha256 / "part.step")
+    log("checks: " + ("pass" if report["passed"] else "; ".join(report["failures"])))
+    return {"status": "ready" if report["passed"] else "checks_failed", "session": session.name, "sha256": job.sha256,
+            "failures": report["failures"], "estimates": job.estimates(), "design_checks": result["finish"]["checks"],
+            "model_runs": result["runs"]}
+
+
+def answer(session_id: str, answers: list[str], jobs_dir: Path, client=None, log=print) -> dict:
+    session = SESSIONS / session_id
+    s = json.loads((session / "session.json").read_text())
+    s["answers"].extend(answers)
+    (session / "session.json").write_text(json.dumps(s, indent=2))
+    return run(session, jobs_dir, client=client, log=log)

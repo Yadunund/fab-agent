@@ -6,6 +6,10 @@
   python -m fab_agent serve [--printer mock|NAME] [--host 127.0.0.1] [--port 8800]
       the phone operator page (review, approve and print, printer status)
   python -m fab_agent status [--printer mock|NAME]
+  python -m fab_agent make "REQUEST" [--photo FILE ...]
+      design, slice and check a part from a text request; prints questions or the job awaiting approval
+  python -m fab_agent answer SESSION "ANSWER" [...]
+      answer a session's questions and continue
 """
 
 from __future__ import annotations
@@ -39,7 +43,27 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--port", type=int, default=8800)
     st = sub.add_parser("status")
     st.add_argument("--printer", default="mock")
+    mk = sub.add_parser("make")
+    mk.add_argument("request")
+    mk.add_argument("--photo", type=Path, action="append", default=[])
+    an = sub.add_parser("answer")
+    an.add_argument("session")
+    an.add_argument("answers", nargs="+")
     a = ap.parse_args(argv)
+
+    if a.cmd in ("make", "answer"):
+        from fab_agent import pipeline
+        log = lambda m: print(f"[fab] {m}", flush=True)
+        if a.cmd == "make":
+            out = pipeline.run(pipeline.new_session(a.request, a.photo), JOBS, log=log)
+        else:
+            out = pipeline.answer(a.session, a.answers, JOBS, log=log)
+        print(json.dumps(out, indent=2, default=str))
+        if out["status"] == "questions":
+            print(f"\nAnswer with: python -m fab_agent answer {out['session']} \"...\" \"...\"")
+        elif out["status"] == "ready":
+            print(f"\nReview and approve on the phone page: /job/{out['sha256']}")
+        return 0 if out["status"] in ("questions", "ready") else 1
 
     if a.cmd == "prepare":
         prefs = PrintPreferences(a.material, a.strength, a.fineness)

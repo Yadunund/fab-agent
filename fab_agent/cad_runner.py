@@ -1,0 +1,66 @@
+"""Run one build123d script in a separate process and report the part it builds.
+
+The script must assign the finished solid, placed as it will be printed (resting on z = 0), to a
+variable named `part`. The runner exports STEP and STL and reports validity, size, volume and
+the printability findings from augura. Usage: python -m fab_agent.cad_runner SCRIPT OUT_DIR
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import traceback
+from pathlib import Path
+
+BUILD_VOLUME = (256.0, 256.0, 256.0)
+
+
+def run(script: Path, out_dir: Path) -> dict:
+    import augura
+    import build123d as bd
+    namespace: dict = {"__name__": "fab_part"}
+    try:
+        exec(compile(script.read_text(), str(script), "exec"), namespace)
+    except Exception:
+        return {"ok": False, "error": traceback.format_exc(limit=6)[-3000:]}
+    part = namespace.get("part")
+    if part is None:
+        return {"ok": False, "error": "the script must assign the finished solid to a variable named `part`"}
+    if hasattr(part, "part"):
+        part = part.part
+    solids = part.solids()
+    bb = part.bounding_box()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    bd.export_step(part, str(out_dir / "part.step"))
+    bd.export_stl(part, str(out_dir / "part.stl"), tolerance=0.01, angular_tolerance=0.1)
+    report = augura.analyze(part, build_volume=BUILD_VOLUME, nozzle=0.4, min_perimeters=2)
+    findings = report.to_dict()["findings"]
+    return {
+        "ok": True,
+        "valid": bool(part.is_valid),
+        "solids": len(solids),
+        "bbox_min_mm": [round(bb.min.X, 3), round(bb.min.Y, 3), round(bb.min.Z, 3)],
+        "bbox_size_mm": [round(bb.size.X, 3), round(bb.size.Y, 3), round(bb.size.Z, 3)],
+        "volume_mm3": round(part.volume, 2),
+        "printability_errors": [f for f in findings if f["severity"] == "error"],
+        "printability_warnings": [f for f in findings if f["severity"] == "warning"][:10],
+        "stdout_hint": "print() output from your script is returned in `stdout`",
+    }
+
+
+def main() -> None:
+    script, out_dir = Path(sys.argv[1]), Path(sys.argv[2])
+    import contextlib
+    import io
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        try:
+            result = run(script, out_dir)
+        except Exception:
+            result = {"ok": False, "error": traceback.format_exc(limit=6)[-3000:]}
+    result["stdout"] = buf.getvalue()[-4000:]
+    print(json.dumps(result))
+
+
+if __name__ == "__main__":
+    main()
