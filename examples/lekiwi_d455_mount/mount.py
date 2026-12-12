@@ -17,8 +17,11 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from fab_agent.intent import check as check_intent  # noqa: E402
 from build123d import (Align, Axis, Box, BuildPart, BuildSketch, Cylinder, Location, Locations, Mode, Plane, Polygon,
                        Pos, Rot, chamfer, export_step, export_stl, extrude)
 
@@ -89,9 +92,10 @@ def build(tilt: float):
         rib = [(FLANGE_X[0], PLATE_UNDERSIDE_Z - FLANGE_T), (bx + 0.5, bz), (tx + 0.5, min(tz, PLATE_UNDERSIDE_Z)),
                (FLANGE_X[0], PLATE_UNDERSIDE_Z)]
         for y in (-RIB_Y, RIB_Y):
-            with BuildSketch(Plane.XZ.offset(-(y - RIB_T / 2))):
+            # Plane.XZ's normal is -Y, so offset(-y) places the sketch at +y; extrude both ways to centre the rib
+            with BuildSketch(Plane.XZ.offset(-y)):
                 Polygon(*rib, align=None)
-            extrude(amount=RIB_T)
+            extrude(amount=RIB_T / 2, both=True)
         # nothing above the plate underside, nothing inside the camera
         with Locations(Pos(0, 0, PLATE_UNDERSIDE_Z + 50)):
             Box(1000, 1000, 100, mode=Mode.SUBTRACT)
@@ -120,6 +124,26 @@ def build(tilt: float):
     return part
 
 
+def intent(tilt: float) -> dict:
+    """What the part must be, checked against every build (fab_agent.intent)."""
+    rib_x = FLANGE_X[0] + 7.0                 # well inside the rib triangle below the flange
+    rib_z = PLATE_UNDERSIDE_Z - FLANGE_T - 4.0
+    return {
+        "mirror": ["XZ"],
+        "material_at": {"rib +y": (rib_x, RIB_Y, rib_z), "rib -y": (rib_x, -RIB_Y, rib_z),
+                        "flange centre": (HOLE_X - 6, 0, PLATE_UNDERSIDE_Z - FLANGE_T / 2)},
+        "empty_at": {**{f"insert hole y{y:+.0f}": (HOLE_X, y, PLATE_UNDERSIDE_Z - 1.0) for y in HOLE_Y},
+                     **{f"M4 hole y{s * M4_SPACING / 2:+.1f}": _k_xyz(tilt, -BACK_FROM_ORIGIN - BACK_T / 2,
+                                                                   -LEFT_IR_Y + s * M4_SPACING / 2, 0.0)
+                        for s in (-1, 1)}},
+    }
+
+
+def _k_xyz(tilt: float, x: float, y: float, z: float) -> tuple[float, float, float]:
+    bx, bz = k_point(tilt, x, z)
+    return (bx, ORIGIN_Y + y, bz)
+
+
 def camera_box(tilt: float):
     with BuildPart() as c:
         with Locations(cam_location(tilt) * Pos((ORIGIN_BEHIND_FRONT - BACK_FROM_ORIGIN) / 2, -LEFT_IR_Y, 0)):
@@ -140,6 +164,9 @@ def main(out: Path, tilts: list[float]) -> None:
     for tilt in tilts:
         name = f"d455_mount_tilt{int(round(tilt)):02d}"
         part = build(tilt)
+        failures = check_intent(part, intent(tilt))
+        if failures:
+            raise SystemExit(f"{name} does not match its design intent: " + "; ".join(failures))
         export_step(part, str(out / f"{name}_base.step"))
         export_stl(part, str(out / f"{name}_base.stl"), tolerance=0.01, angular_tolerance=0.1)
         printed = part.rotate(Axis.X, 180)

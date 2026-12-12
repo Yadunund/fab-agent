@@ -18,6 +18,8 @@ with BuildPart() as p:
         Cylinder(3.35 / 2, 4, align=(Align.CENTER, Align.CENTER, Align.MIN), mode=Mode.SUBTRACT)
     chamfer(p.edges().group_by(Axis.Z)[0], 0.4)
 part = p.part
+intent = {"mirror": ["XZ", "YZ"], "material_at": {"web": (0, 0, 2)},
+          "empty_at": {"hole -x": (-12, 0, 2), "hole +x": (12, 0, 2)}}
 holes = [e for e in part.edges() if e.geom_type == GeomType.CIRCLE and abs(e.center().Z - 2) > 1]
 print("hole_d", round(2 * holes[0].radius, 3) if holes else None)
 """
@@ -66,6 +68,7 @@ def test_request_becomes_a_checked_job(tmp_path, monkeypatch):
     assert client.calls[0]["model"] == "claude-opus-5-5" and client.calls[0]["fallbacks"] == "default"
     run_result = json.loads(client.calls[2]["messages"][-1]["content"][0]["content"])
     assert run_result["valid"] and run_result["solids"] == 1 and not run_result["printability_errors"]
+    assert run_result["intent_failures"] == []
     assert "hole_d 3.35" in run_result["stdout"]
 
 
@@ -89,6 +92,11 @@ def test_finish_is_refused_before_an_acceptable_run(tmp_path):
     refused = client.calls[1]["messages"][-1]["content"][0]
     assert refused["is_error"] and "No acceptable run" in refused["content"]
     assert result["stl"].exists()
+
+
+def test_a_part_without_intent_is_not_accepted(tmp_path):
+    out = design.run_script(BRACKET.replace("intent = {", "_unused = {"), tmp_path, 1)
+    assert out["ok"] and out["intent_failures"] and "no design intent" in out["intent_failures"][0]
 
 
 def test_script_errors_come_back_to_the_model(tmp_path):

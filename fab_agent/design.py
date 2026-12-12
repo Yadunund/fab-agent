@@ -116,8 +116,13 @@ def intake(request: str, answers: list[str] | None = None, photos: list[Path] | 
 
 MODEL_SYSTEM = """You design parts for FDM printing on a Bambu Lab A1 (0.4 mm nozzle, 256 mm cube) by writing
 build123d (Python) code. Call `run_build123d` with a complete script; it must assign the finished single solid to
-`part`, oriented as it will be printed and resting on z = 0. You get back validity, solid count, bounding box,
-volume, printability errors and warnings, and anything your script printed. Use print() in the script to measure
+`part`, oriented as it will be printed and resting on z = 0, and declare your design intent in `intent`:
+  intent = {"mirror": ["XZ"],                       # planes the part is symmetric across, if any
+            "material_at": {"left rib": (x, y, z)},  # a point inside every feature that must exist
+            "empty_at": {"M3 hole": (x, y, z)}}      # a point inside every hole, slot or pocket
+Every run is checked against it; a part that does not match its intent is not accepted. You get back
+validity, solid count, bounding box, volume, intent failures, printability errors and warnings, and anything
+your script printed. Use print() in the script to measure
 features you need to verify (for example hole diameters via edges or faces).
 
 Design rules:
@@ -126,10 +131,13 @@ Design rules:
 - Design for FDM: no unsupported overhang steeper than 45 degrees from vertical and no unsupported bridge over
   10 mm in the print orientation; walls and ribs at least 1.2 mm; horizontal holes over 8 mm get a teardrop or
   flat top; chamfer the first-layer edge 0.4 mm; keep height/base under 3 or widen the base.
+- Build centred or symmetric features centred: sketch on the feature's centre plane and extrude with
+  both=True, or place a centred solid. Never combine a plane offset with a one-sided extrude: Plane.XZ's
+  normal is -Y, so the two disagree in sign there.
 - Use the joining method the requirements name (bd_warehouse fasteners and its InsertHole/ClearanceHole helpers
   are available).
-- Iterate until the run is valid, one solid, no printability errors, and every requirement is verified by a
-  printed measurement. Then call `finish` with each requirement, the measured value and pass or fail."""
+- Iterate until the run is valid, one solid, matches its intent, has no printability errors, and every
+  requirement is verified by a printed measurement. Then call `finish` with each requirement, the measured value and pass or fail."""
 
 TOOLS = [
     {"name": "run_build123d", "description": "Execute a complete build123d script that assigns the part to `part`; "
@@ -185,7 +193,8 @@ def model(requirements: dict, work: Path, client: anthropic.Anthropic | None = N
             if call.name == "run_build123d":
                 runs += 1
                 out = run_script(call.input["code"], work, runs)
-                acceptable = out.get("ok") and out.get("valid") and out.get("solids") == 1 and not out.get("printability_errors")
+                acceptable = (out.get("ok") and out.get("valid") and out.get("solids") == 1
+                              and not out.get("intent_failures") and not out.get("printability_errors"))
                 if acceptable:
                     last_good = {"code": call.input["code"], "run_dir": out["run_dir"]}
                 results.append({"type": "tool_result", "tool_use_id": call.id, "content": json.dumps(out),
@@ -193,7 +202,7 @@ def model(requirements: dict, work: Path, client: anthropic.Anthropic | None = N
             elif call.name == "finish":
                 if last_good is None:
                     results.append({"type": "tool_result", "tool_use_id": call.id, "is_error": True,
-                                    "content": "No acceptable run yet (valid, one solid, no printability errors)."})
+                                    "content": "No acceptable run yet (valid, one solid, matches its intent, no printability errors)."})
                     continue
                 checks = call.input["checks"]
                 if not all(c["passed"] for c in checks):

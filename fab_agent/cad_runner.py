@@ -1,8 +1,9 @@
 """Run one build123d script in a separate process and report the part it builds.
 
 The script must assign the finished solid, placed as it will be printed (resting on z = 0), to a
-variable named `part`. The runner exports STEP and STL and reports validity, size, volume and
-the printability findings from augura. Usage: python -m fab_agent.cad_runner SCRIPT OUT_DIR
+variable named `part`, and declare what it meant in `intent` (fab_agent.intent). The runner exports
+STEP and STL and reports validity, size, volume, the printability findings from augura and every way
+the part differs from its declared intent. Usage: python -m fab_agent.cad_runner SCRIPT OUT_DIR
 """
 
 from __future__ import annotations
@@ -33,6 +34,8 @@ def run(script: Path, out_dir: Path) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     bd.export_step(part, str(out_dir / "part.step"))
     bd.export_stl(part, str(out_dir / "part.stl"), tolerance=0.01, angular_tolerance=0.1)
+    from fab_agent.intent import check as check_intent
+    intent_failures = check_intent(part, namespace.get("intent"))
     report = augura.analyze(part, build_volume=BUILD_VOLUME, nozzle=0.4, min_perimeters=2)
     findings = report.to_dict()["findings"]
     return {
@@ -42,6 +45,7 @@ def run(script: Path, out_dir: Path) -> dict:
         "bbox_min_mm": [round(bb.min.X, 3), round(bb.min.Y, 3), round(bb.min.Z, 3)],
         "bbox_size_mm": [round(bb.size.X, 3), round(bb.size.Y, 3), round(bb.size.Z, 3)],
         "volume_mm3": round(part.volume, 2),
+        "intent_failures": intent_failures,
         "printability_errors": [f for f in findings if f["severity"] == "error"],
         "printability_warnings": [f for f in findings if f["severity"] == "warning"][:10],
         "stdout_hint": "print() output from your script is returned in `stdout`",
