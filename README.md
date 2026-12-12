@@ -109,7 +109,7 @@ measured. See [docs/agent-guide.md](docs/agent-guide.md).
 The goal: describe a product, and get something you can build on any machine, source and ship.
 
 **Now: single parts you can trust**
-- [ ] First prints on a real A1, measured with calipers
+- [x] First part printed on a real A1, started from chat
 - [ ] Hole sizes corrected for each filament
 - [ ] 3D view on the review page, print progress and failure notices
 
