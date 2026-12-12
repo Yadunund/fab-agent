@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 import trimesh
-from build123d import (Align, Axis, Box, Cylinder, Plane, Polygon, Pos, Rot, chamfer, export_step, export_stl, extrude,
-                       fillet)
+from build123d import (Align, Axis, Box, Cylinder, Plane, Polygon, Pos, Rot, SlotCenterToCenter, chamfer, export_step,
+                       export_stl, extrude, fillet)
 
 from bench import scorer
 
@@ -58,6 +58,20 @@ def test_mount_matches_its_case_and_the_rib_bug_does_not(tmp_path):
     assert "mirror XZ" in run(tmp_path, shifted, "lekiwi_d455_mount")["failed_checks"]
 
 
+@pytest.mark.parametrize("travel,apart,allowed,failed", [
+    (4, 24, 4, []), (4, 24, 0, ["M3 bolts: 2 holes", "M3 bolts: spacing"]),
+    (6, 24, 4, ["M3 bolts: 2 holes", "M3 bolts: spacing"]), (4, 25, 4, ["M3 bolts: spacing"])])
+def test_slots_count_only_where_the_case_allows_them(travel, apart, allowed, failed):
+    part = Box(40, 20, 4, align=UP)
+    for x in (-apart / 2, apart / 2):
+        part -= Pos(x, 0, 0) * extrude(SlotCenterToCenter(travel, 3.35), 4)
+    c = case("flat_bracket")
+    c["holes"][0]["max_slot_mm"] = allowed
+    s = scorer.Score()
+    scorer.score_geometry(part, c, s)
+    assert [k for k, ok in s.checks.items() if not ok] == failed
+
+
 def box(*size):
     return Box(*size, align=UP)
 
@@ -65,6 +79,12 @@ def box(*size):
 def bed_rounded(radius):
     b = box(40, 20, 30)
     return fillet([e for e in b.edges().filter_by(Axis.Y) if e.center().Z < 1], radius)
+
+
+def slotted(travel, lean=0.0):
+    """A wall with one horizontal 4.45 mm slot through it, the slot's axis `lean` degrees off level."""
+    cut = Rot(90 + lean, 0, 0) * extrude(SlotCenterToCenter(travel, 4.45), 8, both=True)
+    return box(40, 10, 20) - Pos(0, 0, 10) * cut
 
 
 SHAPES = {
@@ -76,6 +96,10 @@ SHAPES = {
                         ["unsafe_overhang"]),
     "40 degree slope": (lambda: extrude(Plane.XZ * Polygon((0, 0), (10, 0), (18.4, 10), (18.4, 20), (0, 20), align=None), 10), []),
     "5 mm horizontal hole": (lambda: box(30, 10, 20) - Pos(0, 0, 10) * Rot(90, 0, 0) * Cylinder(2.5, 10), []),
+    "8 mm travel slot": (lambda: slotted(8), []),
+    "8 mm travel slot leaning 5 degrees": (lambda: slotted(8, 5), []),
+    "12 mm travel slot": (lambda: slotted(12), ["unsafe_overhang"]),
+    "wide round arch": (lambda: box(60, 20, 30) - Rot(90, 0, 0) * Cylinder(20, 20), ["unsafe_overhang"]),
     "1 mm bed rounding": (lambda: bed_rounded(1.0), []),
     "3 mm bed rounding": (lambda: bed_rounded(3.0), ["unsafe_overhang"]),
     "0.6 mm wall": (lambda: box(40, 20, 2) + box(30, 0.6, 15), ["thin_shell"]),

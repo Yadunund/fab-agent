@@ -25,6 +25,7 @@
       "name": "camera screws",
       "fit_case": "clearance_m4",
       "count": 2,
+      "max_slot_mm": 8,
       "spacing_mm": [
         95
       ]

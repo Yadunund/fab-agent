@@ -8,7 +8,8 @@ Case file (JSON):
   {"id", "request", "tags": {...}, "assembly_method",
    "stated_assembly": true when the request names the joining method,
    "size_mm": [a, b, c] or null, "size_tol_mm": 0.2,        sorted or not; compared sorted
-   "holes": [{"name", "fit_case" or "d_mm", "count", "spacing_mm": [distances], "through": true}],
+   "holes": [{"name", "fit_case" or "d_mm", "count", "spacing_mm": [distances], "through": true,
+              "max_slot_mm": 0}],                         travel a slot may have in place of a round hole; 0: round only
    "nut_traps": [{"name", "fit_case", "count"}],
    "mirror": ["XZ"]}                                         planes through the centre of the part's bounding box
 """
@@ -84,6 +85,39 @@ def cylinders(part) -> list[dict]:
     return out
 
 
+def slots(part) -> list[dict]:
+    """Every straight slot open at both ends: width `d`, axis direction, centre line `foot` and `travel`."""
+    ends = []
+    for f in part.faces().filter_by(GeomType.CYLINDER):
+        ax, r = f.axis_of_rotation, f.radius
+        mid = f.position_at(0.5, 0.5)
+        foot = ax.position + ax.direction * (mid - ax.position).dot(ax.direction)
+        out = (mid - foot).normalized()
+        if f.normal_at(mid).dot(out) > 0:
+            continue
+        d = ax.direction
+        if next(c for c in (d.X, d.Y, d.Z) if abs(c) > 1e-6) < 0:
+            d = d * -1
+        t = [Vector(v.X, v.Y, v.Z).dot(d) for v in f.vertices()]
+        if t and max(t) - min(t) > 1e-3:
+            ends.append({"r": r, "d": d, "foot": ax.position - d * ax.position.dot(d), "out": out,
+                         "half": f.area / (math.pi * r * (max(t) - min(t))), "lo": min(t), "hi": max(t)})
+    found = []
+    for a, b in itertools.combinations(ends, 2):
+        gap = b["foot"] - a["foot"]
+        if abs(a["r"] - b["r"]) > 0.01 or (a["d"] - b["d"]).length > 1e-3 or gap.length < 0.05:
+            continue
+        along = gap.normalized()
+        if min(a["half"], b["half"]) < 0.8 or a["out"].dot(along) > -0.99 or b["out"].dot(along) < 0.99:
+            continue                                  # not two half cylinders facing away from each other
+        centre, lo, hi = (a["foot"] + b["foot"]) / 2, max(a["lo"], b["lo"]), min(a["hi"], b["hi"])
+        line = [centre + a["d"] * t for t in (lo - 0.05, (lo + hi) / 2, hi + 0.05)]
+        rows = [p + along * (gap.length * k) for p in line for k in (-0.5, -0.25, 0.0, 0.25, 0.5)]
+        if hi > lo and not any(part.is_inside(p) for p in rows):
+            found.append({"d": 2 * a["r"], "axis": a["d"], "foot": centre, "through": True, "travel": gap.length})
+    return found
+
+
 def hex_pockets(part) -> list[float]:
     """Across-flats size of every hexagonal pocket around a hole: six walls facing the hole's axis, 60 degrees apart."""
     planes = [(f, f.center(), f.normal_at(f.center())) for f in part.faces().filter_by(GeomType.PLANE)]
@@ -123,10 +157,11 @@ def score_geometry(part, case: dict, s: Score) -> None:
         for label, got, want in zip("abc", sorted(tuple(bb.size)), sorted(case["size_mm"])):
             s.errors_mm[f"size {label}"] = abs(got - want)
             s.checks[f"size {label} = {want} mm"] = abs(got - want) <= case.get("size_tol_mm", 0.2) + 1e-6
-    holes = cylinders(part)
+    holes, slotted = cylinders(part), slots(part) if any(h.get("max_slot_mm") for h in case.get("holes", [])) else []
     for h in case.get("holes", []):
         lo, hi, _ = _window(h)
         hit = [c for c in holes if lo - 1e-3 <= c["d"] <= hi + 1e-3 and (c["through"] or not h.get("through", True))]
+        hit += [c for c in slotted if lo - 1e-3 <= c["d"] <= hi + 1e-3 and c["travel"] <= h.get("max_slot_mm", 0) + 1e-3]
         s.checks[f"{h['name']}: {h['count']} holes"] = len(hit) == h["count"]
         s.fits[h["name"]] = len(hit) >= h["count"]
         if h.get("spacing_mm"):
@@ -162,7 +197,10 @@ def _solid_grid(mesh):
 
 
 def unsupported_regions(mesh, grid=None) -> list[dict]:
-    """Downward regions steeper than 45 degrees that are neither a small lip nor a bridge of at most 10 mm."""
+    """Downward regions steeper than 45 degrees that are neither a small lip nor a bridge of at most 10 mm.
+
+    The bridge is measured at the region's ceiling. The curved sides under it (a round hole's or a slot's) may add a lip
+    on each side; a wider arch is an overhang."""
     solid, lo = grid or _solid_grid(mesh)
     nz = mesh.face_normals[:, 2]
     on_bed = mesh.triangles[:, :, 2].max(1) < mesh.bounds[0][2] + 0.05
@@ -180,8 +218,8 @@ def unsupported_regions(mesh, grid=None) -> list[dict]:
         pts = trimesh.sample.sample_surface(sub, max(40, int(area * 4)), seed=0)[0]
         k = np.floor((pts[:, 2] - lo[2]) / VOXEL - 1.0).astype(int)
         ij = np.floor((pts[:, :2] - lo[:2]) / VOXEL).astype(int)
-        reach = int(round(BRIDGE_MM / VOXEL))
-        free = []
+        reach = int(round((BRIDGE_MM + 2 * (LIP_MM + VOXEL)) / VOXEL))
+        free, gap = [], []
         for (i, j), kk, p in zip(ij, k, pts):
             layer = solid[:, :, max(kk, 0)]
             spans, near = [], math.inf
@@ -197,6 +235,11 @@ def unsupported_regions(mesh, grid=None) -> list[dict]:
                 spans.append(sum(side))
                 near = min(near, *side)
             free.append(min(spans) > BRIDGE_MM + VOXEL and near > 0)
+            gap.append(min(spans))
+        gap = np.array(gap)
+        ceiling = float(np.median(gap[pts[:, 2] > pts[:, 2].max() - 0.05]))
+        if ceiling <= BRIDGE_MM + VOXEL and np.mean(gap > ceiling + 2 * (LIP_MM + VOXEL)) < 0.2:
+            continue
         share = float(np.mean(free))
         width = _local_width(sub)
         if share > 0.2 and width > LIP_MM:
