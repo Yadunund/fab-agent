@@ -1,0 +1,31 @@
+{
+  "id": "flat_bracket",
+  "request": "A flat bracket 40 x 20 x 4 mm with two M3 through-holes 24 mm apart, bolted through.",
+  "tags": {
+    "prompt_complexity": "basic",
+    "part_family": "bracket",
+    "spec_quality": "complete",
+    "assembly_method": "through bolts"
+  },
+  "assembly_method": "through bolts",
+  "stated_assembly": true,
+  "size_mm": [
+    40,
+    20,
+    4
+  ],
+  "holes": [
+    {
+      "name": "M3 bolts",
+      "fit_case": "clearance_m3",
+      "count": 2,
+      "spacing_mm": [
+        24
+      ]
+    }
+  ],
+  "mirror": [
+    "XZ",
+    "YZ"
+  ]
+}

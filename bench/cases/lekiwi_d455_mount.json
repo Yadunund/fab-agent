@@ -1,0 +1,43 @@
+{
+  "id": "lekiwi_d455_mount",
+  "request": "Mount a RealSense D455 under the LeKiwi top plate, pitched 5 degrees down, fastened with M3 screws into captive nuts.",
+  "tags": {
+    "prompt_complexity": "expert",
+    "part_family": "mount",
+    "spec_quality": "complete",
+    "assembly_method": "captive nuts"
+  },
+  "assembly_method": "captive nuts",
+  "stated_assembly": true,
+  "size_mm": null,
+  "holes": [
+    {
+      "name": "plate screws",
+      "fit_case": "clearance_m3",
+      "count": 3,
+      "spacing_mm": [
+        20,
+        20,
+        40
+      ]
+    },
+    {
+      "name": "camera screws",
+      "fit_case": "clearance_m4",
+      "count": 2,
+      "spacing_mm": [
+        95
+      ]
+    }
+  ],
+  "nut_traps": [
+    {
+      "name": "M3 nuts",
+      "fit_case": "nut_trap_m3",
+      "count": 3
+    }
+  ],
+  "mirror": [
+    "XZ"
+  ]
+}
