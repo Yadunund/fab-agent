@@ -1,0 +1,8 @@
+# Copy to printers.toml (kept out of git) and fill in from the A1's screen:
+# Settings > Network (IP), Settings > Device (serial), Settings > LAN Only Mode (access code).
+# Printing from fab-agent needs LAN Only Mode with Developer Mode on (firmware 01.05.00.00 and later).
+[printer.a1]
+ip = "192.168.1.50"
+serial = "0940000000000"
+access_code_env = "FAB_A1_ACCESS_CODE"   # export FAB_A1_ACCESS_CODE=... rather than writing the code here
+model = "a1"
