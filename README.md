@@ -16,7 +16,6 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-c4420f"></a>
-  <img alt="Platform: Linux" src="https://img.shields.io/badge/platform-Linux-22252a">
   <img alt="Printer: Bambu Lab A1" src="https://img.shields.io/badge/printer-Bambu%20Lab%20A1-22252a">
 </p>
 
@@ -42,12 +41,11 @@ or "it must not tip when I tap the phone".
 
 ## Try it
 
-You need Ubuntu 24.04 or similar (x86-64), [pixi](https://pixi.sh), about 6 GB of disk, and a
+You need [pixi](https://pixi.sh), `git`, `curl`, `xvfb-run`, CMake, a C compiler, about 6 GB of disk, and a
 [coding agent](#bring-your-own-agent) you are signed in to. Each request uses that agent's plan or credit.
 **No printer needed:** without one, "Approve and print" runs a simulated print.
 
 ```bash
-sudo apt install git curl xvfb build-essential cmake
 git clone https://github.com/Yadunund/fab-agent && cd fab-agent
 pixi run setup                # downloads the slicer, builds a simulated printer
 pixi run fab make "Headphone hook that screws under a desk with two M4 wood screws, holds a 40 mm wide headband"
@@ -60,6 +58,9 @@ know more. Use the same command to answer a question or to change the design:
 ```bash
 pixi run fab answer SESSION "Make the lip 5 mm taller and round the front corners"
 ```
+
+Set up for Linux x86-64. To use another platform, add it to `platforms` in [`pixi.toml`](pixi.toml) and point
+[`scripts/setup.sh`](scripts/setup.sh) at the OrcaSlicer build for it.
 
 More options, such as photos and print strength, are in the [reference](docs/reference.md#commands).
 
@@ -102,14 +103,6 @@ measured. See [docs/agent-guide.md](docs/agent-guide.md).
 > **Example: a camera mount.** It holds an Intel RealSense D455 under the top plate of a LeKiwi robot: three M3 screws into nuts
   > held in the part, two M4 screws for the camera, and nothing above the plate.
   
-## Good to know
-
-- **Early days.** Printing is tested against a simulated printer. Starting a job on a real Bambu Lab A1 is built but not yet proven.
-- **Check the part before you trust it.** The measurements come from the designing agent's own report. Do not use it where a failure could hurt someone.
-- **One printer so far,** the Bambu Lab A1 with PLA, PETG or TPU. The STEP and STL files work anywhere.
-- **Approval is a step, not a lock.** A program running under your account could press the button too.
-- **The agent's CAD code runs on your computer** without a sandbox, and your request goes to the agent's provider.
-
 ## Roadmap
 
 The goal: describe a product, and get something you can build, source and ship.
