@@ -26,3 +26,15 @@ def test_mount(tilt):
     asym = volume(part - mirrored)
     assert asym < 0.5, f"{asym:.2f} mm3 of the part has no mirror image across y = 0"
     assert check_intent(part, mount.intent(tilt)) == []
+    for y in mount.HOLE_Y:
+        assert volume(part & mount.nut_path(y)) < 1e-3, f"nut at y {y} cannot reach its trap from below"
+
+
+def test_camera_screws_stay_within_the_datasheet_depth():
+    into_camera = 8.0 - (mount.BACK_T - mount.M4_CB_DEPTH)
+    assert 3.0 <= into_camera <= 4.0 - 0.4
+
+
+def test_screw_reaches_through_the_nut():
+    grip = mount.PLATE_T + mount.FLANGE_T - mount.TRAP_DEPTH
+    assert grip + mount.NUT_M + 0.5 <= mount.SCREW_L <= min(16.0, mount.PLATE_T + mount.FLANGE_T)

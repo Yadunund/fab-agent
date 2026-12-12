@@ -28,7 +28,7 @@ REQUIREMENTS = {
     "part_name": "flat bracket", "summary": "40x20x4 plate with two M3 clearance holes 24 mm apart",
     "family": "bracket", "print": {"material": "PLA", "strength": "standard", "fineness": "standard"},
     "assembly_method": "through bolts", "dimensions": [{"name": "length", "value_mm": 40, "tolerance_mm": 0.2}],
-    "mates": [{"fit_case": "clearance_m3", "count": 2, "note": "M3 bolts"}], "features": [], "questions": [],
+    "mates": [{"fit_case": "clearance_m3", "count": 2, "note": "M3 bolts"}], "features": [], "specs": [], "questions": [],
 }
 
 
@@ -40,9 +40,13 @@ def tool(name, inp, i):
     return NS(type="tool_use", name=name, input=inp, id=f"t{i}")
 
 
+SPECS = "M3 screw | head diameter | 5.5 mm | https://example.com/iso4762"
+
+
 class ScriptedClient:
     def __init__(self, requirements):
         self.replies = [
+            NS(stop_reason="end_turn", content=[text(SPECS)]),
             NS(stop_reason="end_turn", content=[text(json.dumps(requirements))]),
             NS(stop_reason="tool_use", content=[tool("run_build123d", {"code": BRACKET}, 1)]),
             NS(stop_reason="tool_use", content=[tool("finish", {"summary": "bracket", "checks": [
@@ -66,7 +70,7 @@ def test_request_becomes_a_checked_job(tmp_path, monkeypatch):
     assert job.settings()["filament_type"] == "PLA"
     assert (tmp_path / "jobs" / out["sha256"] / "part.step").exists()
     assert client.calls[0]["model"] == "claude-opus-5-5" and client.calls[0]["fallbacks"] == "default"
-    run_result = json.loads(client.calls[2]["messages"][-1]["content"][0]["content"])
+    run_result = json.loads(client.calls[3]["messages"][-1]["content"][0]["content"])
     assert run_result["valid"] and run_result["solids"] == 1 and not run_result["printability_errors"]
     assert run_result["intent_failures"] == []
     assert "hole_d 3.35" in run_result["stdout"]
@@ -104,3 +108,24 @@ def test_script_errors_come_back_to_the_model(tmp_path):
     assert not out["ok"] and "boom" in out["error"]
     out = design.run_script("x = 1", tmp_path, 2)
     assert not out["ok"] and "part" in out["error"]
+
+
+def test_looked_up_specs_reach_intake(tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline, "SESSIONS", tmp_path / "sessions")
+    client = ScriptedClient(REQUIREMENTS)
+    session = pipeline.new_session("a flat bracket with two M3 holes", [])
+    pipeline.run(session, tmp_path / "jobs", client=client, log=lambda m: None)
+    lookup, intake = client.calls[:2]
+    assert {t["name"] for t in lookup["tools"]} == {"web_search", "web_fetch"} and "format" not in lookup["output_config"]
+    assert SPECS in intake["messages"][0]["content"][-1]["text"] and "tools" not in intake
+    assert (session / "specs.txt").read_text() == SPECS
+
+
+def test_a_paused_lookup_resumes_in_its_container():
+    client = ScriptedClient(REQUIREMENTS)
+    paused = [NS(type="server_tool_use", name="web_search", input={}, id="s1")]
+    client.replies = [NS(stop_reason="pause_turn", content=paused, container=NS(id="c1")),
+                      NS(stop_reason="end_turn", content=[text("a"), text("b")])]
+    assert design.lookup_specs("a D455 mount", client=client) == "ab"
+    assert client.calls[1]["messages"][-1] == {"role": "assistant", "content": paused}
+    assert client.calls[1]["container"] == "c1"

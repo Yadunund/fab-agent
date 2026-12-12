@@ -1,4 +1,4 @@
-"""End to end: request → requirements → model → slice → checks → job awaiting approval.
+"""End to end: request → spec lookup → requirements → model → slice → checks → job awaiting approval.
 
 A session keeps the request, photos and answers so questions can be answered in later calls.
 """
@@ -34,8 +34,11 @@ def new_session(request: str, photos: list[Path]) -> Path:
 def run(session: Path, jobs_dir: Path, client=None, log=print) -> dict:
     s = json.loads((session / "session.json").read_text())
     photos = [session / "photos" / n for n in s["photos"]]
+    log("lookup: finding published specs")
+    specs = design.lookup_specs(s["request"], s["answers"], photos, client=client)
+    (session / "specs.txt").write_text(specs)
     log("intake: reading the request")
-    req = design.intake(s["request"], s["answers"], photos, client=client)
+    req = design.intake(s["request"], s["answers"], photos, client=client, specs=specs)
     if req["assembly_method"] is None and not any("assembl" in q.lower() or "join" in q.lower() for q in req["questions"]):
         req["questions"].append("How should this part join the parts around it (heat-set inserts, captive nuts, "
                                 "self-tapping screws, through bolts, print-in-place, snap fit, glue, single part)?")
