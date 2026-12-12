@@ -105,15 +105,20 @@ measured. See [docs/agent-guide.md](docs/agent-guide.md).
   
 ## Roadmap
 
-The goal: describe a product, and get something you can build, source and ship.
+The goal: describe a product, and get something you can build on any machine, source and ship.
 
 **Now: single parts you can trust**
 - [ ] First prints on a real A1, measured with calipers
 - [ ] Hole sizes corrected for each filament
 - [ ] 3D view on the review page, print progress and failure notices
-- [ ] More printers
 
-**Next: full assemblies**
+**Next: any machine**
+- [ ] One common interface for machines, so adding a printer means writing a driver, not changing fab-agent
+- [ ] 3D printers from other makers, and other kinds of 3D printing
+- [ ] CNC milling, then turning, laser cutting, sheet metal and more
+- [ ] Design rules and safety checks for each process, and help choosing the right one for a part
+
+**Then: full assemblies**
 - [ ] Several parts designed together, with fits and clearances checked between them
 - [ ] Screws, nuts, inserts and bearings chosen as part of the design
 - [ ] Assembly steps and a bill of materials
@@ -121,7 +126,7 @@ The goal: describe a product, and get something you can build, source and ship.
 **Later: products you can ship**
 - [ ] Search suppliers such as McMaster-Carr and Alibaba for the best parts to join it all together
 - [ ] Compare price, stock, lead time and minimum order, and design around what you can buy
-- [ ] Cost per unit at 1, 100 and 10,000, and when to move from printing to other processes
+- [ ] Cost per unit at 1, 100 and 10,000, and the best process at each volume
 - [ ] Files and documents a manufacturer can quote from
 
 ## Contributing
