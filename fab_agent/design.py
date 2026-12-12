@@ -71,6 +71,8 @@ Rules:
 - assembly_method: how the part joins other parts (heat-set inserts, captive nuts, self-tapping screws,
   through bolts, print-in-place, snap fit, glued multi-part, single part). If the request does not state it,
   set null and add a question that proposes the method you would use and why.
+- Fasteners: keep to as few kinds (size, length, head) as possible and prefer sizes the request already names. Record in
+  features how the part goes together, in order, and from which side each fastener and its tool reach it.
 - Print preferences: use the ones stated; otherwise PLA, standard strength, standard fineness. Do not ask about them.
 - specs: before anything else, identify every real product the part holds, mounts to or mates with (cameras, motors,
   boards, extrusions, robots) and look up on the web what the design needs: dimensions, mounting hole positions, thread
@@ -103,7 +105,8 @@ build123d (Python) code. Answer with action "run" and a complete script in `code
 `part`, oriented as it will be printed and resting on z = 0, and declare your design intent in `intent`:
   intent = {"mirror": ["XZ"],                       # planes the part is symmetric across, if any
             "material_at": {"left rib": (x, y, z)},  # a point inside every feature that must exist
-            "empty_at": {"M3 hole": (x, y, z)}}      # a point inside every hole, slot or pocket
+            "empty_at": {"M3 hole": (x, y, z)},      # a point inside every hole, slot or pocket
+            "tool_access": {"M3 driver": {"from": (x, y, z), "to": (x, y, z), "d": 6.5}}}   # see Assembly
 Every run is checked against it; a part that does not match its intent is not accepted. You get back
 validity, whether the mesh is watertight, solid count, bounding box, volume, intent failures, printability errors and warnings, and anything
 your script printed. Use print() in the script to measure
@@ -118,10 +121,21 @@ Design rules:
 - Build centred or symmetric features centred: sketch on the feature's centre plane and extrude with
   both=True, or place a centred solid. Never combine a plane offset with a one-sided extrude: Plane.XZ's
   normal is -Y, so the two disagree in sign there.
+- Assembly: think through how a person puts it together, step by step, and design for that. Parts should locate
+  themselves, go in from one direction where possible, and be impossible or harmless to fit the wrong way round. Nuts
+  are held so that no second wrench is needed. Every screw, nut, insert and cable can be put in, and taken out again,
+  in the order the parts go together, including after the mating parts are in place.
+- Tool access: every fastener has a straight path for its head and its tool. Declare each one in
+  `intent["tool_access"]`, from the seat of the head (or nut) to outside the part, at least 60 mm long, with `d` at
+  least the head's diameter plus 1 mm. A nut or insert placed by hand may turn a corner: declare each straight stretch. The part is checked against it; check mating parts and their walls yourself.
+- Few kinds of parts: use one screw size and one length throughout unless a mating part or the load forces another,
+  prefer standard sizes the request already uses, make left and right the same part, and prefer one piece over several.
+  Say in the summary which fasteners are needed, how many kinds, and why when there is more than one.
 - Use the joining method the requirements name (bd_warehouse fasteners and its InsertHole/ClearanceHole helpers
   are available).
 - Iterate until the run is valid, one solid with a watertight mesh, matches its intent, has no printability errors, and every
-  requirement is verified by a printed measurement. Then answer with action "finish": a summary, and in `checks` each
+  requirement is verified by a printed measurement. Include checks for the assembly order, tool access and the number
+  of kinds of fasteners. Then answer with action "finish": a summary, and in `checks` each
   requirement, its target, the measured value and pass or fail. Never mark a check passed that is not: when
   requirements conflict, report the one that cannot be met as failed, with the reason and your proposal in
   `measured`, and the person is asked. The last acceptable run is the part that is kept.
@@ -146,6 +160,11 @@ class Conflict(RuntimeError):
     def __init__(self, questions: list[str]):
         super().__init__("; ".join(questions))
         self.questions = questions
+
+
+def fastened(requirements: dict) -> bool:
+    """Whether screws, nuts or inserts hold the part, so that a tool has to reach them."""
+    return any(m["fit_case"].startswith(("clearance", "insert", "nut_trap", "counterbore")) for m in requirements["mates"])
 
 
 def run_script(code: str, work: Path, n: int) -> dict:
@@ -176,7 +195,7 @@ def model(requirements: dict, work: Path, previous: str | None = None, ask=ask_a
     if previous:
         message += f"\n\nThe accepted design so far. Keep what the requirements do not change:\n{previous}"
     session = last_good = None
-    runs, stuck = 0, None
+    runs, stuck, paths = 0, None, 0
     for _ in range(MAX_MODEL_TURNS):
         reply, session = ask(message, MODEL_SYSTEM, MODEL_SCHEMA, session=session, effort="high")
         if reply["action"] == "run":
@@ -185,14 +204,18 @@ def model(requirements: dict, work: Path, previous: str | None = None, ask=ask_a
                 continue
             runs += 1
             stuck = None
+            paths = 0
             out = run_script(reply["code"], work, runs)
             if (out.get("ok") and out.get("valid") and out.get("solids") == 1 and out.get("watertight_mesh") and not out.get("intent_failures")
                     and not out.get("printability_errors")):
+                paths = out.get("tool_paths", 0)
                 last_good = {"code": reply["code"], "run_dir": out["run_dir"],
                              "warnings": [f"{w['kind']}: {w['message']}" for w in out.get("printability_warnings", [])]}
             message = "Result of the run:\n" + json.dumps(out)
         elif last_good is None:
             message = "Refused: no acceptable run yet (valid, one solid, watertight mesh, matches its intent, no printability errors)."
+        elif fastened(requirements) and not paths:
+            message = "Refused: the part is fastened, so `intent` needs a `tool_access` path for every fastener."
         elif not reply.get("checks") or not all(c["passed"] for c in reply["checks"]):
             failed = [f"{c['requirement']} (wanted: {c['target']}) is not met: {c['measured']}. What should change?"
                       for c in reply.get("checks") or [] if not c["passed"]]

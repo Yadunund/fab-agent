@@ -1,4 +1,4 @@
-"""Approve a checked job and start it: the one path behind the terminal command and the web page."""
+"""Approve a checked job and start it: the one path behind the terminal, the web page and approval given in chat."""
 
 from __future__ import annotations
 
@@ -22,6 +22,17 @@ def find(store: JobStore, prefix: str) -> Job:
     if len(hits) != 1:
         raise KeyError(f"{len(hits)} jobs match {prefix!r}; give at least 4 characters that match one job")
     return hits[0]
+
+
+def in_chat(store: JobStore, prefix: str, printer: Printer, words: str, approved_by: str = "person") -> dict:
+    """Sends the job on the approval a person gave an agent in conversation; their own words are kept as the record."""
+    if not words.strip():
+        raise PermissionError("approval in chat needs the person's own words")
+    job = find(store, prefix)
+    report = store.report(job) or {"passed": False, "failures": ["not checked"]}
+    if not report["passed"]:
+        raise PermissionError("cannot be approved: " + "; ".join(report["failures"]))
+    return approve_and_send(store, job, printer, approved_by, f"chat: {words.strip()}")
 
 
 def in_terminal(store: JobStore, prefix: str, printer: Printer, approved_by: str = "person", ask=input,

@@ -56,5 +56,7 @@ Both print one JSON object on stdout and progress on stderr. They exit with 0 fo
   revised, not redrawn. Files in a session are replaced, so copy a version you want to keep.
 - **Mind the frame.** The part comes back as it is printed, which may be upside down in use. Ask for the transform if
   you need it.
-- **Pass on the person's choices:** material, fasteners, how the part is joined, and the approval. `approve` refuses to
-  run without an interactive terminal. The web page cannot tell who clicks, so do not let an agent use it.
+- **Pass on the person's choices:** material, fasteners, how the part is joined, and the approval.
+- **Never approve on your own.** When the person tells you to print a job you have shown them, pass on their words:
+  `pixi run fab approve JOB --printer NAME --chat "their words"`. One approval covers one job, once. Ask whether the bed
+  is clear first. The words are saved with the job. fab-agent cannot check that a person really said them.

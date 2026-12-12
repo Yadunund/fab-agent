@@ -5,8 +5,9 @@
       slice for the A1, run the safety checks, add the job to the job store
   python -m fab_agent serve [--printer mock|NAME] [--host 127.0.0.1] [--port 8800]
       the web page (review, approve and print, printer status); starts the mock printer when that is the target
-  python -m fab_agent approve JOB [--printer mock|NAME]
-      review a job in the terminal and print it; JOB is the start of its sha256
+  python -m fab_agent approve JOB [--printer mock|NAME] [--chat "WORDS"]
+      review a job in the terminal and print it; JOB is the start of its sha256. With --chat, an agent passes on the
+      approval a person gave it for this job, in the person's own words, and the job starts without a prompt
   python -m fab_agent status [--printer mock|NAME]
   python -m fab_agent make "REQUEST" [--photo FILE ...]
       design, slice and check a part from a text request; prints JSON on stdout (status: questions, ready,
@@ -50,6 +51,7 @@ def main(argv: list[str] | None = None) -> int:
     ap_ = sub.add_parser("approve")
     ap_.add_argument("job")
     ap_.add_argument("--printer", default="mock")
+    ap_.add_argument("--chat", metavar="WORDS")
     st = sub.add_parser("status")
     st.add_argument("--printer", default="mock")
     mk = sub.add_parser("make")
@@ -95,10 +97,11 @@ def main(argv: list[str] | None = None) -> int:
             uvicorn.run(create_app(JOBS, a.printer), host=a.host, port=a.port)
         return 0
     if a.cmd == "approve":
-        from fab_agent.approve import in_terminal
+        from fab_agent.approve import in_chat, in_terminal
         try:
             with maybe_mock:
-                sent = in_terminal(JobStore(JOBS), a.job, Printer(target(a.printer)))
+                store, printer = JobStore(JOBS), Printer(target(a.printer))
+                sent = in_chat(store, a.job, printer, a.chat) if a.chat is not None else in_terminal(store, a.job, printer)
         except (KeyError, PermissionError, RuntimeError) as err:
             print(f"refused: {err.args[0]}")
             return 1

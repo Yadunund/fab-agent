@@ -43,6 +43,20 @@ def test_missing_intent_fails():
         "no design intent declared: set `intent` (mirror planes, material_at and empty_at probe points)"]
 
 
+def test_a_blocked_tool_path_is_caught():
+    with BuildPart() as p:
+        Box(40, 40, 4)
+        Cylinder(1.7, 4, mode=Mode.SUBTRACT)
+        with Locations(Pos(0, 5, 20)):
+            Box(40, 4, 40)
+    up = {"from": (0, 0, 2), "to": (0, 0, 60), "d": 8}
+    assert "the part blocks driver" in check(p.part, {"tool_access": {"driver": up}})[0]
+    assert check(p.part, {"tool_access": {"driver": up | {"d": 5.5}}}) == []
+    down = {"from": (0, 0, -2), "to": (0, 0, -60), "d": 8}
+    assert check(p.part, {"tool_access": {"driver": down}}) == []
+    assert "needs `from`" in check(p.part, {"tool_access": {"driver": {"d": 8}}})[0]
+
+
 def test_material_in_a_hole_is_caught():
     with BuildPart() as p:
         Box(20, 20, 4)

@@ -76,12 +76,13 @@ flowchart LR
 - **It looks things up.** Published dimensions are saved with their source, or marked "assumed" when none is found.
 - **It asks when something blocks the design.** If requirements conflict, you get a question, not a part that quietly misses one.
 - **It designs for real hardware.** It works from a table of [20 common fits](docs/reference.md#fits): screws, nuts, inserts, bearings, extrusion.
+- **It designs for assembly.** Every screw has room for its tool, and it uses as few kinds of fasteners as it can.
 - **It checks the model.** The part must be one closed solid that fits the printer, with features where they were meant to be.
   Thin walls and steep overhangs are flagged for you to look at.
 - **You hold the button.** Approval covers one exact file. Change the file and it needs approving again.
 
 <p align="center"><img src="assets/review.png" width="760" alt="Web page for the phone stand: an Approve and print button, the sliced part, print time, filament and temperatures"></p>
-<p align="center"><sub>The review page for the phone stand, shown as it will sit on the print bed. You can also approve in the terminal.</sub></p>
+<p align="center"><sub>The review page for the phone stand, shown as it will sit on the print bed. You can also approve in the terminal, or by telling your agent.</sub></p>
 
 ## Bring your own agent
 

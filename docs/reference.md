@@ -7,7 +7,7 @@
 | `pixi run fab make "REQUEST" [--photo FILE ...]` | designs a part. Say the material (PLA, PETG, TPU), strength (light, standard, strong) or fineness (draft, standard, fine) in the request if they matter |
 | `pixi run fab answer SESSION "TEXT"` | answers a question or changes the design |
 | `pixi run fab serve [--printer NAME] [--port 8800]` | opens the review page |
-| `pixi run fab approve JOB [--printer NAME]` | reviews and approves a job in the terminal |
+| `pixi run fab approve JOB [--printer NAME]` | reviews and approves a job in the terminal. `--chat "WORDS"` is for an agent passing on your approval |
 | `pixi run fab prepare PART.stl [--material PLA]` | slices and checks a model you already have |
 | `pixi run fab status [--printer NAME]` | reads the printer's state |
 

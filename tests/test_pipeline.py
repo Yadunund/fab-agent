@@ -22,7 +22,9 @@ with BuildPart() as p:
     chamfer(p.edges().group_by(Axis.Z)[0], 0.4)
 part = p.part
 intent = {"mirror": ["XZ", "YZ"], "material_at": {"web": (0, 0, 2)},
-          "empty_at": {"hole -x": (-12, 0, 2), "hole +x": (12, 0, 2)}}
+          "empty_at": {"hole -x": (-12, 0, 2), "hole +x": (12, 0, 2)},
+          "tool_access": {"driver -x": {"from": (-12, 0, 4), "to": (-12, 0, 64), "d": 6.5},
+                          "driver +x": {"from": (12, 0, 4), "to": (12, 0, 64), "d": 6.5}}}
 holes = [e for e in part.edges() if e.geom_type == GeomType.CIRCLE and abs(e.center().Z - 2) > 1]
 print("hole_d", round(2 * holes[0].radius, 3) if holes else None)
 """
@@ -107,6 +109,13 @@ def test_finish_is_refused_until_a_run_is_acceptable_and_every_check_passed(tmp_
     assert "no acceptable run" in ask.calls[1].prompt
     assert "Refused" in ask.calls[3].prompt and "Refused" in ask.calls[4].prompt
     assert result["stl"].exists()
+
+
+def test_a_fastened_part_needs_tool_access(tmp_path):
+    bare = BRACKET.replace('"tool_access"', '"unused"')
+    ask = ScriptedAgent({"action": "run", "code": bare}, FINISH, {"action": "run", "code": BRACKET}, FINISH)
+    assert design.model(REQUIREMENTS, tmp_path, ask=ask)["runs"] == 2
+    assert "tool_access" in ask.calls[2].prompt
 
 
 def test_a_requirement_that_cannot_be_met_becomes_a_question(tmp_path, monkeypatch):

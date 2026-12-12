@@ -7,17 +7,21 @@ therefore declares its intent and every build is checked against it before expor
       "mirror": ["XZ"],                                  # symmetric across these base planes (XY, XZ, YZ)
       "material_at": {"rib +y": (99, 24, 75), ...},      # points that must lie inside the solid
       "empty_at": {"insert hole y0": (100, 0, 80), ...}, # points that must lie outside it (holes, slots)
+      "tool_access": {"M4 driver": {"from": (0, 0, 5),   # straight paths a screw, nut or tool takes to its seat:
+                                    "to": (0, 0, 80),    # from the seat to outside the part, as wide as the tool
+                                    "d": 8.0}, ...},
   }
 
 Mirror symmetry is checked exactly: the volume of the part outside its own mirror image must be below
-`MIRROR_TOL_MM3`.
+`MIRROR_TOL_MM3`. A tool path is a cylinder, and no more than `PATH_TOL_MM3` of the part may lie in it.
 """
 
 from __future__ import annotations
 
-from build123d import Plane, Vector, mirror
+from build123d import Plane, Solid, Vector, mirror
 
 MIRROR_TOL_MM3 = 0.5
+PATH_TOL_MM3 = 0.5
 PLANES = {"XY": Plane.XY, "XZ": Plane.XZ, "YZ": Plane.YZ}
 
 
@@ -40,4 +44,18 @@ def check(part, intent: dict | None) -> list[str]:
     for label, p in intent.get("empty_at", {}).items():
         if part.is_inside(Vector(*p)):
             failures.append(f"expected a void at {label} {tuple(p)}, found material")
+    for label, path in intent.get("tool_access", {}).items():
+        try:
+            start, end, d = Vector(*path["from"]), Vector(*path["to"]), float(path["d"])
+        except (KeyError, TypeError, ValueError):
+            failures.append(f"tool_access {label} needs `from`, `to` and `d`")
+            continue
+        along = end - start
+        if along.length < 1 or d <= 0:
+            failures.append(f"tool_access {label} has no length or width")
+            continue
+        blocked = part & Solid.make_cylinder(d / 2, along.length, Plane(origin=start, z_dir=along))
+        vol = 0.0 if blocked is None else sum(s.volume for s in blocked.solids())
+        if vol > PATH_TOL_MM3:
+            failures.append(f"the part blocks {label}: {vol:.1f} mm3 in the {d:g} mm path from {tuple(path['from'])}")
     return failures

@@ -183,6 +183,15 @@ def intent(tilt: float) -> dict:
                      **{f"M4 hole y{s * M4_SPACING / 2:+.1f}": _k_xyz(tilt, -BACK_FROM_ORIGIN - BACK_T / 2,
                                                                    -LEFT_IR_Y + s * M4_SPACING / 2, 0.0)
                         for s in (-1, 1)}},
+        # M4 screws and their driver come from behind the back plate; M3 nuts slide in from behind under the flange, then up
+        "tool_access": {**{f"M4 driver y{s * M4_SPACING / 2:+.1f}": {
+                               "from": _k_xyz(tilt, -BACK_FROM_ORIGIN - M4_UNDER_HEAD - 0.01, -LEFT_IR_Y + s * M4_SPACING / 2, 0.0),
+                               "to": _k_xyz(tilt, -BACK_FROM_ORIGIN - 80.0, -LEFT_IR_Y + s * M4_SPACING / 2, 0.0), "d": 7.5}
+                           for s in (-1, 1)},
+                        **{f"M3 nut y{y:+.0f}": {"from": (HOLE_X, y, under + TRAP_DEPTH - 0.05), "to": (HOLE_X, y, under - 3.5),
+                                                 "d": 5.5} for y in HOLE_Y},
+                        **{f"M3 nut y{y:+.0f} from behind": {"from": (HOLE_X, y, under - 1.75), "to": (HOLE_X - 60.0, y, under - 1.75),
+                                                             "d": 3.4} for y in HOLE_Y}},
     }
 
 

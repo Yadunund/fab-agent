@@ -13,6 +13,7 @@ intent = {
     "mirror": ["XZ"],                                   # planes the part is symmetric across
     "material_at": {"rib +y": (98, 24, 69)},            # a point inside every feature that must exist
     "empty_at": {"insert hole y0": (100, 0, 81.1)},     # a point inside every hole, slot or pocket
+    "tool_access": {"M4 driver": {"from": (0, 0, 5), "to": (0, 0, 80), "d": 8}},   # a straight, clear path per fastener
 }
 ```
 
@@ -22,6 +23,15 @@ can.
 
 *Why:* a part whose two ribs are both shifted 4 mm the same way is still valid, solid and printable. Only the declared
 symmetry shows that it is wrong.
+
+## Design for assembly
+
+- **Easy to put together.** Parts locate themselves, go in from one direction where possible, and cannot be fitted the
+  wrong way round. Nuts are held in place, so one hand and one tool are enough. Everything can be taken apart again.
+- **Room for the tool.** Every screw, nut and insert has a straight, clear path for its head and its tool, declared in
+  `tool_access` and checked on every build. Only the part itself is checked, so think about the parts around it too.
+- **Few kinds of parts.** One screw size and length wherever possible, standard sizes, the same part for left and right,
+  and one piece rather than several.
 
 ## Build centred features centred
 

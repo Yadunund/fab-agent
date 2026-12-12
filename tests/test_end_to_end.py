@@ -154,3 +154,21 @@ def test_every_material_slices_within_its_limits(tmp_path, material, strength, f
     rep = check(job, material)
     assert rep["passed"], rep["failures"]
     assert job.settings()["filament_type"] == material
+
+
+def test_approval_given_in_chat_keeps_the_words_and_the_guards(tmp_path, sliced_probe, mock_printer):
+    from fab_agent.approve import in_chat
+    args, _ = mock_printer
+    a = dict(zip(args[::2], args[1::2]))
+    printer = Printer(dataclasses.replace(MOCK, serial=a["--serial"], access_code=a["--access-code"],
+                                          mqtt_port=int(a["--mqtt-port"]), ftps_port=int(a["--ftps-port"])))
+    store = JobStore(tmp_path / "jobs")
+    job = store.add(sliced_probe)
+    with pytest.raises(PermissionError, match="not checked"):
+        in_chat(store, job.sha256[:8], printer, "go")
+    store.save_report(job, check(job, "PLA"))
+    with pytest.raises(PermissionError, match="own words"):
+        in_chat(store, job.sha256[:8], printer, " ")
+    assert store.approval(job) is None
+    assert in_chat(store, job.sha256[:8], printer, "go, bed clear")["sha256"] == job.sha256
+    assert store.approval(job).via == "chat: go, bed clear"

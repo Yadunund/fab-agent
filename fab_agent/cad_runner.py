@@ -59,6 +59,7 @@ def run(script: Path, out_dir: Path) -> dict:
         "bbox_size_mm": [round(bb.size.X, 3), round(bb.size.Y, 3), round(bb.size.Z, 3)],
         "volume_mm3": round(part.volume, 2),
         "intent_failures": intent_failures,
+        "tool_paths": len((namespace.get("intent") or {}).get("tool_access", {})),
         "printability_errors": [f for f in findings if f["severity"] == "error"],
         "printability_warnings": [f for f in findings if f["severity"] == "warning"][:10],
         "stdout_hint": "print() output from your script is returned in `stdout`",
