@@ -172,7 +172,7 @@ def test_a_mesh_file_is_prepared_with_flags(tmp_path, jobs, capsys):
 def test_the_rules_hold_the_fit_table_the_schemas_and_no_turn_taking(capsys):
     code, text = run(capsys, "rules")
     assert code == 0 and text.startswith("# Designing a part for ")
-    assert all(row in text for row in design.fit_table().splitlines()) and design.fit_table().splitlines()[0] in text and "clearance_m3" in text
+    assert all(row in text for row in design.fit_table().splitlines()) and "clearance_m3" in text
     assert json.dumps(design.requirements_schema(A1), indent=2) in text
     assert json.dumps(design.CHECKS_SCHEMA, indent=2) in text
     assert "PLA, PETG, TPU" in text and "draft, standard, fine" in text

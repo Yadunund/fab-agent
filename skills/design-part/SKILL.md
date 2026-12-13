@@ -55,9 +55,6 @@ It prints one JSON object. `accepted` is true when the part is valid, one solid,
 no printability errors. Read `problems`, fix the script and run it again until it is accepted. `part.step` and `part.stl`
 are written into the folder.
 
-A driver path must be wider than the screw head, so a counterbore narrower than that blocks it: seat the head on a
-surface, or widen the pocket.
-
 Measure every requirement with `print()` in the script: hole diameters, spacings, wall thickness, fit values, the number
 of fastener kinds, tool paths. The prints come back in `stdout`.
 
@@ -75,7 +72,8 @@ pixi run fab prepare out/designs/NAME
 
 It runs the script again, slices with the print settings in `requirements.json`, checks the print file and adds the job.
 When it prints `refused`, read every line in `problems`, fix them and run it again. `checks_failed` means the print-file
-checks failed: read `failures`. Do not pass `--material`, `--strength` or `--fineness`.
+checks failed: read `failures`. Each run that ends in `ready` adds a new job, so save the output instead of running it
+again to read it. Do not pass `--material`, `--strength` or `--fineness`.
 
 ## 7. Show the person
 

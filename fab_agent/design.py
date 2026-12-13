@@ -72,7 +72,7 @@ REQUIREMENTS_SCHEMA = {
 
 INTAKE_RULES = f"""- Record every dimension, feature and mating part the request states. Dimensions in mm with a tolerance
   (use 0.2 mm when none is stated).
-- Mating parts must reference one of these fit cases by id when they apply:
+- Mating parts must reference one of these fit cases by id when they apply (a wood screw takes the clearance hole of its size):
 {textwrap.indent(fit_table(), "  ")}
 - assembly_method: how the part joins other parts (heat-set inserts, captive nuts, self-tapping screws,
   through bolts, print-in-place, snap fit, glued multi-part, single part). If the request does not state it,
@@ -125,15 +125,15 @@ MODEL_RULES = """The script must assign the finished single solid to
             "tool_access": {"M3 driver": {"from": (x, y, z), "to": (x, y, z), "d": 6.5}}}   # see Assembly
 Every run is checked against it; a part that does not match its intent is not accepted. You get back
 validity, whether the mesh is watertight, solid count, bounding box, volume, intent failures, printability errors and warnings, and anything
-your script printed. Use print() in the script to measure
+your script printed. Vectors have X, Y and Z in capitals. Use print() in the script to measure
 features you need to verify (for example hole diameters via edges or faces).
 
 Design rules:
 - Meet every dimension in the requirements within its tolerance; for each mate, size the printed feature at the
   design value given for its fit case.
 - Design for FDM: no unsupported overhang steeper than 45 degrees from vertical and no unsupported bridge over
-  10 mm in the print orientation; walls and ribs at least 1.2 mm; horizontal holes over 8 mm get a teardrop or
-  flat top; chamfer the first-layer edge 0.4 mm; keep height/base under 3 or widen the base.
+  10 mm in the print orientation; walls and ribs at least 1.2 mm; horizontal holes and round pockets over 8 mm
+  get a teardrop or flat top; chamfer the first-layer edge 0.4 mm; keep height/base under 3 or widen the base.
 - Build centred or symmetric features centred: sketch on the feature's centre plane and extrude with
   both=True, or place a centred solid. Never combine a plane offset with a one-sided extrude: Plane.XZ's
   normal is -Y, so the two disagree in sign there.
@@ -143,7 +143,8 @@ Design rules:
   in the order the parts go together, including after the mating parts are in place.
 - Tool access: every fastener has a straight path for its head and its tool. Declare each one in
   `intent["tool_access"]`, from the seat of the head (or nut) to outside the part, at least 60 mm long, with `d` at
-  least the head's diameter plus 1 mm. A nut or insert placed by hand may turn a corner: declare each straight stretch. The part is checked against it; check mating parts and their walls yourself.
+  least the head's diameter plus 1 mm, and make any pocket around the head at least `d` wide; where a fit case sets the
+  pocket, use the pocket's width less 0.1 mm as `d`. A nut or insert placed by hand may turn a corner: declare each straight stretch. The part is checked against it; check mating parts and their walls yourself.
 - Few kinds of parts: use one screw size and one length throughout unless a mating part or the load forces another,
   prefer standard sizes the request already uses, make left and right the same part, and prefer one piece over several.
   Say in the summary which fasteners are needed, how many kinds, and why when there is more than one.
