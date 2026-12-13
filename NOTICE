@@ -1,0 +1,7 @@
+fab-agent
+Copyright 2026 Yadunund Vijay
+
+Licensed under the Apache License, Version 2.0; see LICENSE.
+
+sim/patches/ holds a change to bambu-rs (https://github.com/sksat/bambu-rs, MIT). OrcaSlicer (AGPL-3.0) and its profiles are downloaded by scripts/setup.sh and run as a
+separate program.
