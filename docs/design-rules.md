@@ -47,4 +47,8 @@ and the two errors do not cancel.
 - Size holes and slots for their fit case (`sim/fitcases/fitcases.json`) at the design value, not the nominal.
 - In the print orientation: no unsupported overhang steeper than 45° from vertical, no unsupported bridge over
   10 mm, walls and ribs at least 1.2 mm, a 0.4 mm chamfer on first-layer edges.
+- Stand the part on at least 15 mm² of bed for each mm of height. Below that the slicer adds a 5 mm brim.
+- Keep free-standing posts and blades lower than 10 times their thickness. Over 20 times, the job is refused.
+
+  *Why:* the nozzle pushes sideways on what it prints, and on many printers the bed moves too. Thin rings and posts come loose.
 - Everything that should start on the bed must reach it: a feature ending 0.5 mm short prints in mid-air.

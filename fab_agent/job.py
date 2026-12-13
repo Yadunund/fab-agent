@@ -78,6 +78,9 @@ class Job:
         with zipfile.ZipFile(self.path) as z:
             return z.read(PLATE_GCODE).decode()
 
+    def has_brim(self) -> bool:
+        return re.search(r"^;\s*(?:FEATURE|TYPE):\s*(?:Brim|Skirt/Brim)\s*$", self.gcode(), re.M | re.I) is not None
+
     def preview_png(self) -> bytes | None:
         with zipfile.ZipFile(self.path) as z:
             return z.read(PLATE_PNG) if PLATE_PNG in z.namelist() else None

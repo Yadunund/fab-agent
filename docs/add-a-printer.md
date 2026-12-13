@@ -64,6 +64,7 @@ class MyPrinter(Printer):
     def upload(self, job, remote): ...              # store the file without starting it
     def start(self, remote, approval): ...          # start that file
     def stop(self): ...
+    def snapshot(self, out): ...                    # optional: save a camera picture as a .jpg
 ```
 
 - `job.path` is a `.gcode.3mf`. `job.gcode()` is the plain G-code most printers want; `approval.md5` is its checksum.

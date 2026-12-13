@@ -41,6 +41,13 @@ STATES = {"IDLE": State.IDLE, "FINISH": State.FINISHED, "FAILED": State.FAILED, 
           "RUNNING": State.PRINTING, "PREPARE": State.PRINTING, "SLICING": State.PRINTING}
 
 
+def _number(value) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 class BambuLan(Printer):
     """The network side every Bambu Lab model shares. A model sets `machine`, `model` and `plate`."""
 
@@ -83,9 +90,16 @@ class BambuLan(Printer):
             d = json.loads(self._run("status", "--json"))
         except ValueError:
             raise RuntimeError("the printer's answer could not be read") from None
+        spool = d.get("filament") or {}             # a job prints from the external spool, so a tray of the AMS says nothing about it
         return Status(STATES.get(d.get("gcode_state"), State.UNKNOWN), d.get("mc_percent"),
                       d.get("remaining_time_min", d.get("mc_remaining_time")), d.get("subtask_name") or d.get("gcode_file"),
-                      str(d["print_error"]) if d.get("print_error") else None, d)
+                      str(d["print_error"]) if d.get("print_error") else None, d,
+                      material=spool.get("material") if spool.get("location") == "external" else None, nozzle_mm=_number(d.get("nozzle_diameter")))
+
+    def snapshot(self, out: Path) -> None:
+        self._run("camera", "snapshot", "--out", str(out))
+        if not out.exists() or not out.stat().st_size:
+            raise RuntimeError("the printer's camera sent no picture")
 
     def upload(self, job: Job, remote: str) -> None:
         with tempfile.TemporaryDirectory() as tmp:

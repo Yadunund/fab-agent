@@ -134,6 +134,11 @@ Design rules:
 - Design for FDM: no unsupported overhang steeper than 45 degrees from vertical and no unsupported bridge over
   10 mm in the print orientation; walls and ribs at least 1.2 mm; horizontal holes and round pockets over 8 mm
   get a teardrop or flat top; chamfer the first-layer edge 0.4 mm; keep height/base under 3 or widen the base.
+- Hold on to the bed: stand the part on a broad flat face, with at least 15 mm2 on the bed for each mm of height. A rim or
+  ring under 4 mm wide comes off easily, so widen it or turn the part over. Below that area the slicer adds a 5 mm brim,
+  which the person trims off: keep its edge away from surfaces that must fit or look good.
+- Nothing slender: a free-standing post or blade stays under 10 times its thickness in height; over 20 times, or a bridge over
+  30 mm, the job is refused. Walls thinner than the nozzle are not printed at all.
 - Build centred or symmetric features centred: sketch on the feature's centre plane and extrude with
   both=True, or place a centred solid. Never combine a plane offset with a one-sided extrude: Plane.XZ's
   normal is -Y, so the two disagree in sign there.

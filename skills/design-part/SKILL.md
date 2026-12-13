@@ -87,7 +87,7 @@ new job; say which one is current.
 
 ## 9. Print
 
-Only when the person says to print this job. Ask whether the bed is clear first. Then:
+Only when the person says to print this job. Ask whether the bed is clear and clean first. Then:
 
 ```bash
 pixi run fab approve JOB --printer NAME --chat "their words"
@@ -96,3 +96,19 @@ pixi run fab approve JOB --printer NAME --chat "their words"
 `JOB` is the start of the job's `sha256`. One approval covers one job, once. Pass their words as they said them. Without a
 printer set up, no `--printer` is given and the print is simulated; say so. To set one up, see
 [docs/add-a-printer.md](../../docs/add-a-printer.md).
+
+### Watch the first layers
+
+Most failed prints fail here, and the printer does not notice: its status says "printing" while the part drags around.
+
+1. Before the start, offer to look through the printer's camera, and ask: the picture can show the person's room.
+2. If they agree, run `pixi run fab look --printer NAME` once the first layer is down (`layer_num` in `fab status`), again a few
+   layers later, then every 10 minutes. It prints a picture's path: open the picture and look at it.
+3. Strings in the air, a part that moved or a lump on the nozzle mean the print has failed. Run
+   `pixi run fab stop --printer NAME` at once and tell the person. If you are not sure, show them the picture and ask.
+4. Without a camera, ask the person to watch the first five layers.
+
+### When a print fails
+
+Ask for a photo of the bed. Let the printer cool, have the plate cleared and washed with dish soap and water, and dried. Then
+change the design, for instance with more area on the bed (step 8). Do not send the same job again unless the cause was outside it.

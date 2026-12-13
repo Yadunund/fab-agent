@@ -37,6 +37,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from fab_agent.gcode_check import check
@@ -73,6 +74,11 @@ def main(argv: list[str] | None = None) -> int:
     ap_.add_argument("--chat", metavar="WORDS")
     st = sub.add_parser("status")
     st.add_argument("--printer", default=printers.MOCK)
+    lk = sub.add_parser("look")
+    lk.add_argument("--printer", default=printers.MOCK)
+    lk.add_argument("--out", type=Path)
+    sp = sub.add_parser("stop")
+    sp.add_argument("--printer", default=printers.MOCK)
     ms = sub.add_parser("machines")
     ms.add_argument("words", nargs="+")
     tp = sub.add_parser("try-printer")
@@ -138,7 +144,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         with tempfile.TemporaryDirectory() as tmp:
             try:
-                sliced = slice_part(a.part, Path(tmp), machine, prefs)
+                notes: list[str] = []
+                sliced = slice_part(a.part, Path(tmp), machine, prefs, notes=notes)
             except RuntimeError as err:
                 print(f"error: {err}")
                 return 1
@@ -148,7 +155,7 @@ def main(argv: list[str] | None = None) -> int:
         store.save_report(job, report)
         print(json.dumps({"sha256": job.sha256, "passed": report["passed"], "failures": report["failures"],
                           "max_nozzle_c": report["max_nozzle_c"], "max_bed_c": report["max_bed_c"],
-                          **job.estimates()}, indent=2))
+                          "warnings": notes, **job.estimates()}, indent=2))
         return 0 if report["passed"] else 1
     if a.cmd == "machines":
         found = printers.orca.find(" ".join(a.words))
@@ -188,6 +195,33 @@ def main(argv: list[str] | None = None) -> int:
         print("cancelled; nothing was approved or sent" if not sent else f"started {sent['remote']}" if sent["started"]
               else f"saved {sent['remote']}; eject the card, put it in the printer and start the print there")
         return 0 if sent else 1
+    if a.cmd == "look":
+        out = (a.out or ROOT / "out" / "look" / f"{a.printer}-{time.strftime('%Y%m%d-%H%M%S')}.jpg").resolve()
+        try:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            with printers.connect(a.printer) as printer:
+                printer.snapshot(out)
+        except (OSError, RuntimeError) as err:
+            print(f"error: {err}")
+            return 1
+        print(out)
+        return 0
+    if a.cmd == "stop":
+        try:
+            with printers.connect(a.printer) as printer:
+                try:
+                    state = printer.status().state
+                except RuntimeError:
+                    state = None                    # stopping matters more than knowing
+                if state in printers.READY:
+                    print(f"nothing to stop: the printer is {state.value}")
+                    return 1
+                printer.stop()
+        except RuntimeError as err:
+            print(f"error: {err}")
+            return 1
+        print("stop sent; check with: fab status")
+        return 0
     if a.cmd == "status":
         try:
             with printers.connect(a.printer) as printer:

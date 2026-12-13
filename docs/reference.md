@@ -15,6 +15,8 @@
 | `pixi run fab machines WORDS` | finds a printer model's name for `printers.toml` |
 | `pixi run fab try-printer NAME` | slices and checks test parts for a printer, without contacting it |
 | `pixi run fab status [--printer NAME]` | reads the printer's state |
+| `pixi run fab look [--printer NAME]` | saves a picture from the printer's camera and prints its path (Bambu Lab so far) |
+| `pixi run fab stop [--printer NAME]` | stops the running print |
 
 `NAME` is a printer in `printers.toml`. Without it, a simulated Bambu Lab A1 is used. A part is designed, sliced and checked
 for one machine and is refused by any other; see [Use your printer](add-a-printer.md). Each request is kept in `out/sessions/SESSION/`: the CAD script is
@@ -28,9 +30,15 @@ for one machine and is refused by any other; see [Use your printer](add-a-printe
 | Temperatures | nozzle and bed setpoints are present, and all within the material's limits (below) |
 | Build volume | every extrusion of the part, arcs included, inside the machine's build volume (A1: 256 × 256 × 256 mm) |
 | Travel | every move inside the machine's travel range, start and end sequences included |
+| Grip on the bed | a part with under 15 mm² on the bed for each mm of height, or with a small separate foot, gets a 5 mm brim; a missing brim is refused |
+| Everything is printed | every outline of the part has a printed line beside it, up to its full height, so nothing too thin vanishes |
+| Bridges | lines printed over air: warning over 12 mm, refused over 30 mm |
+| Slender pieces | free-standing posts and blades: warning when taller than 10 times their thickness, refused over 20. Long walls are only warned about |
+| Steep overhangs | found on the CAD model, not on the print file: `fab check` lists them as warnings. A plain STL is not looked at |
 | File identity | embedded plate md5 matches the G-code; an approval is for one file, one printer and one print |
 | Commands | anything that moves or heats the printer in a way the check does not understand is refused |
 | Printer state | a job is sent only when the printer is idle, or its last job finished or failed |
+| Filament and nozzle | must match the job, on printers that report them (Bambu Lab so far) |
 
 ## Materials and print settings on the A1
 

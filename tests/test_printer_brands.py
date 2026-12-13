@@ -45,6 +45,16 @@ def test_every_brand_slices_centred_and_is_really_checked(tmp_path, profile, cen
 
 
 @have
+@pytest.mark.parametrize("profile", BRANDS)
+def test_every_brand_gets_a_brim_when_the_part_needs_one(tmp_path, profile):
+    m = orca.machine(profile)
+    trimesh.creation.annulus(r_min=22.8, r_max=24.5, height=25).export(tmp_path / "p.stl")
+    job = Job.load(slice_part(tmp_path / "p.stl", tmp_path, m))
+    report = check(job, "PLA", m)
+    assert job.has_brim() and report["passed"], report["failures"]
+
+
+@have
 def test_bed_shapes():
     square, middle, round_ = (orca.machine(n) for n in ("Voron/Voron 2.4 350 0.4 nozzle",
                                                         "Flashforge/Flashforge Adventurer 5M 0.4 Nozzle", "FLSun/FLSun V400 0.4 nozzle"))

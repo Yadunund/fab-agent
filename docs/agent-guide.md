@@ -73,7 +73,7 @@ Both print one JSON object on stdout and progress on stderr. They exit with 0 fo
 | `requirements` | with questions: what was understood so far, with looked-up values and their sources |
 | `step`, `stl` | the part as it is printed: resting on z = 0, in millimetres |
 | `design_checks` | each requirement with its target and measured value, as reported by the designing agent |
-| `warnings` | thin walls, overhangs and other things the printability analysis flagged |
+| `warnings` | thin walls, overhangs, long bridges, slender pieces, and a brim that has to be trimmed off |
 | `model_runs` | CAD scripts run |
 | `error` | what went wrong |
 | `failures` | print-file checks that failed |

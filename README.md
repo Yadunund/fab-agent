@@ -88,6 +88,8 @@ flowchart LR
 - **It designs for assembly.** Every screw has room for its tool, and it uses as few kinds of fasteners as it can.
 - **It checks the model.** The part must be one closed solid that fits the machine, with features where they were meant to be.
   Thin walls and steep overhangs are flagged for you to look at.
+- **It checks the print file.** Parts that would come loose get a brim. Features too thin to print, long bridges and
+  needle-thin posts are refused, with the reason.
 - **You hold the button.** One approval starts one job: one exact file, once, on one machine.
 
 <p align="center"><img src="assets/review.png" width="760" alt="Web page for the phone stand: an Approve and print button, the sliced part, print time, filament and temperatures"></p>

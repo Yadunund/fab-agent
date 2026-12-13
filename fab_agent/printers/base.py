@@ -155,6 +155,8 @@ class Status:
     file: str | None = None
     error: str | None = None
     details: dict = field(default_factory=dict)     # the printer's own report, for people; nothing here depends on it
+    material: str | None = None                     # the loaded filament's type and the installed nozzle, where the printer
+    nozzle_mm: float | None = None                  # reports them; a job for another one is refused
 
     def to_dict(self) -> dict:
         return asdict(self) | {"state": self.state.value}
@@ -211,6 +213,10 @@ class Printer(ABC):
     def stop(self) -> None:
         """Stop the current print."""
 
+    def snapshot(self, out: Path) -> None:
+        """Save one picture from the printer's camera to `out`, a .jpg. Must not move or heat anything."""
+        raise RuntimeError(f"no camera support for {self.name} yet; look at the printer yourself")
+
     def stored_name(self, remote: str) -> str:
         """What the file is called on the printer, for people looking for it there."""
         return remote
@@ -220,9 +226,16 @@ class Printer(ABC):
         wrong = self.machine.mismatches(job)
         if wrong:
             raise SendRefused(f"not a job for {self.name}: {'; '.join(wrong)}")
-        state = self.status().state
-        if state not in READY:
-            raise SendRefused(f"printer is {state.value}; a job is sent only when it is idle or its last job has ended")
+        now = self.status()
+        if now.state not in READY:
+            raise SendRefused(f"printer is {now.state.value}; a job is sent only when it is idle or its last job has ended")
+        material = (job.settings()["filament_type"] or "").split(";")[0]
+        kind = lambda name: re.split(r"[-+ ]", name.strip().upper())[0]         # PLA for PLA-CF, PLA+ and PLA Silk
+        if now.material and kind(now.material) != kind(material):
+            raise SendRefused(f"the job is for {material} and {self.name} reports {now.material} loaded; load {material}, or correct "
+                              "the filament setting on the printer")
+        if now.nozzle_mm and abs(now.nozzle_mm - self.machine.nozzle_mm) > 0.01:
+            raise SendRefused(f"the job is for a {self.machine.nozzle_mm:g} mm nozzle and {self.name} reports {now.nozzle_mm:g} mm")
 
     def send(self, job: Job, store: JobStore) -> dict:
         """Upload and start an approved job: exactly the file that was approved, once, only when the printer is ready."""

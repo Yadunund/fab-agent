@@ -40,7 +40,9 @@ def store_job(req: dict, finish: dict, stl: Path, step: Path, work: Path, jobs_d
     requirements.json, design.json and part.step beside it. `finish` is {summary, checks, warnings}."""
     prefs = PrintPreferences(**req["print"])
     log(f"slice: {prefs.material}, {prefs.strength}, {prefs.fineness}")
-    sliced = slice_part(stl, work, machine, prefs)
+    notes: list[str] = []
+    sliced = slice_part(stl, work, machine, prefs, notes=notes)
+    finish = {**finish, "warnings": [*finish["warnings"], *notes]}
     store = JobStore(jobs_dir)
     job = store.add(sliced)
     report = check(job, prefs.material, machine)
