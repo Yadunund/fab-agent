@@ -34,7 +34,7 @@ def run(script: Path, out_dir: Path, build_volume: tuple[float, float, float], n
     namespace: dict = {"__name__": "fab_part"}
     try:
         exec(compile(script.read_text(), str(script), "exec"), namespace)
-    except Exception:
+    except (Exception, SystemExit):
         return {"ok": False, "error": traceback.format_exc(limit=6)[-3000:]}
     part = namespace.get("part")
     if part is None:
@@ -67,10 +67,12 @@ def run(script: Path, out_dir: Path, build_volume: tuple[float, float, float], n
 
 
 def main() -> None:
-    script, out_dir = Path(sys.argv[1]), Path(sys.argv[2])
+    script, out_dir = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
     *volume, nozzle = map(float, sys.argv[3:7])
     import contextlib
     import io
+    import os
+    os.chdir(script.parent)             # files the script opens by name are the ones beside it
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         try:

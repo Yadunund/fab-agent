@@ -1,8 +1,17 @@
 """fab-agent command line.
 
+  python -m fab_agent rules [--printer mock|NAME]
+      the rules for designing a part for that printer, as Markdown: what to write, the fits, the allowed settings
+      and the JSON schemas of requirements.json and checks.json
+  python -m fab_agent check FOLDER [--printer mock|NAME]
+      run FOLDER/part.py and check it as `make` does; prints one JSON object with `accepted` and `problems`,
+      writes part.step and part.stl into the folder, and exits 0 only when the part is accepted
   python -m fab_agent prepare PART.stl [--material PLA|PETG|TPU] [--strength light|standard|strong]
                                        [--fineness draft|standard|fine] [--printer mock|NAME]
       slice for that printer, run the safety checks, add the job to the job store
+  python -m fab_agent prepare FOLDER [--printer mock|NAME]
+      the same for a design folder (requirements.json, part.py, checks.json): refuses and lists every reason unless
+      the design is complete, accepted and every check passed; prints one JSON object, exits 0 only for ready
   python -m fab_agent serve [--printer mock|NAME] [--view-only] [--host 127.0.0.1] [--port 8800]
       the web page (review, approve and print, printer status); starts the mock printer when that is the target
   python -m fab_agent approve JOB [--printer mock|NAME] [--chat "WORDS"]
@@ -44,10 +53,15 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("prepare")
     p.add_argument("part", type=Path)
-    p.add_argument("--material", default="PLA")
-    p.add_argument("--strength", default="standard")
-    p.add_argument("--fineness", default="standard")
+    p.add_argument("--material")
+    p.add_argument("--strength")
+    p.add_argument("--fineness")
     p.add_argument("--printer", default=printers.MOCK)
+    ru = sub.add_parser("rules")
+    ru.add_argument("--printer", default=printers.MOCK)
+    ck = sub.add_parser("check")
+    ck.add_argument("folder", type=Path)
+    ck.add_argument("--printer", default=printers.MOCK)
     s = sub.add_parser("serve")
     s.add_argument("--printer", default=printers.MOCK)
     s.add_argument("--host", default="127.0.0.1")
@@ -88,8 +102,34 @@ def main(argv: list[str] | None = None) -> int:
             log(f"review it with: pixi run fab serve, or: pixi run fab approve {out['sha256'][:12]}")
         return 0 if out["status"] in ("questions", "ready") else 1
 
+    if a.cmd in ("rules", "check") or a.cmd == "prepare" and a.part.is_dir():
+        from fab_agent import design, folder
+        try:
+            machine = printers.machine(a.printer)
+        except (RuntimeError, ValueError) as err:
+            print(f"error: {err}")
+            return 1
+        if a.cmd == "rules":
+            print(design.rules(machine))
+            return 0
+        if a.cmd == "check":
+            out = folder.check(a.folder, machine)
+            print(json.dumps(out, indent=2))
+            return 0 if out["accepted"] else 1
+        if a.material or a.strength or a.fineness:
+            why = ("a design folder carries its own print preferences in requirements.json; "
+                   "do not pass --material, --strength or --fineness")
+            print(json.dumps({"status": "refused", "problems": [why]}, indent=2))
+            return 1
+        out = folder.prepare(a.part, machine, JOBS, a.printer, log=lambda m: print(f"[fab] {m}", file=sys.stderr, flush=True))
+        print(json.dumps(out, indent=2, default=str))
+        return 0 if out["status"] == "ready" else 1
+
     if a.cmd == "prepare":
-        prefs = PrintPreferences(a.material, a.strength, a.fineness)
+        if not a.part.exists():
+            print(f"error: {a.part} does not exist")
+            return 1
+        prefs = PrintPreferences(a.material or "PLA", a.strength or "standard", a.fineness or "standard")
         try:
             machine = printers.machine(a.printer)
             prefs.validate(machine)

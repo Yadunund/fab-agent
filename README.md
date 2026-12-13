@@ -49,28 +49,27 @@ or "it must not tip when I tap the phone".
 
 ## Try it
 
-You need [pixi](https://pixi.sh), `git`, `curl`, `xvfb-run`, CMake, a C compiler, about 6 GB of disk, and a
-[coding agent](#bring-your-own-agent) you are signed in to. Each request uses that agent's plan or credit.
-**No printer needed:** without one, "Approve and print" runs a simulated print.
+You need a [coding agent](#bring-your-own-agent) you are signed in to, [pixi](https://pixi.sh), `git`, `curl`, `xvfb-run`,
+CMake, a C compiler and about 6 GB of disk. **No printer needed:** without one, printing is simulated.
 
 ```bash
 git clone https://github.com/Yadunund/fab-agent && cd fab-agent
-pixi run setup                # downloads the slicer, builds the printer client
-pixi run fab make "Headphone hook that screws under a desk with two M4 wood screws, holds a 40 mm wide headband"
-pixi run fab serve            # review it at http://127.0.0.1:8800
+pixi run setup     # slicer and printer client
+claude             # or codex, or any other agent
 ```
 
-`make` takes a few minutes. It prints the paths of the STEP and STL files and a session id, or questions if it needs to
-know more. Use the same command to answer a question or to change the design:
+Then ask for a part:
 
-```bash
-pixi run fab answer SESSION "Make the lip 5 mm taller and round the front corners"
-```
+> Design a headphone hook that screws under my desk with two M4 wood screws. The headband is 40 mm wide.
+
+Your agent looks up what it can, asks you the rest, then designs the part and measures it.
+
+- **See it in 3D:** run `pixi run fab serve` in a second terminal and open http://127.0.0.1:8800
+- **Change it:** "make the lip 5 mm taller and round the front corners"
+- **Print it:** approve it on that page, or tell your agent to print it
 
 Set up for Linux x86-64. To use another platform, add it to `platforms` in [`pixi.toml`](pixi.toml) and point
 [`scripts/setup.sh`](scripts/setup.sh) at the OrcaSlicer build for it.
-
-More options, such as photos and print strength, are in the [reference](docs/reference.md#commands).
 
 ## How it works
 
@@ -110,18 +109,12 @@ walks it from finding your model to the first print, and writes a driver if ther
 
 ## Bring your own agent
 
-**To do the design work.** Set `FAB_AGENT` to any command that reads a prompt and prints an answer:
+Open any coding agent in this folder. [`AGENTS.md`](AGENTS.md) tells it where to start, and the
+[`design-part`](skills/design-part/SKILL.md) skill takes it from your request to a checked job. The checks are the same
+whichever agent you use. Designs so far used Claude models; others are untried: [tell us how it goes](https://github.com/Yadunund/fab-agent/issues).
 
-```bash
-export FAB_AGENT=claude                 # Claude Code
-export FAB_AGENT=codex                  # Codex CLI
-export FAB_AGENT="./my-agent.sh"        # anything else: prompt on stdin, answer on stdout
-```
-
-Runs so far used Claude models. Codex and others should work but are untried: [tell us how it goes](https://github.com/Yadunund/fab-agent/issues).
-
-**To ask for parts.** `make` and `answer` print JSON, so another agent can request a part, test it, and send back what it
-measured. See [docs/agent-guide.md](docs/agent-guide.md).
+**For scripts and other programs**, `pixi run fab make "..."` starts an agent for you and prints JSON. See the
+[agent guide](docs/agent-guide.md).
 
 <p align="center"><img src="assets/parts/camera_mount.png" width="460" alt="Orange bracket screwed to the back of a dark box the size of the camera"></p>
 

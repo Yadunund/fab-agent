@@ -13,6 +13,7 @@ import copy
 import json
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
 from fab_agent.agent import ask as ask_agent
@@ -69,14 +70,10 @@ REQUIREMENTS_SCHEMA = {
     },
 }
 
-INTAKE_SYSTEM = f"""You turn a person's request for a 3D-printed part into a requirement set for an FDM printer
-(@MACHINE@).
-
-Rules:
-- Record every dimension, feature and mating part the request states. Dimensions in mm with a tolerance
+INTAKE_RULES = f"""- Record every dimension, feature and mating part the request states. Dimensions in mm with a tolerance
   (use 0.2 mm when none is stated).
 - Mating parts must reference one of these fit cases by id when they apply:
-{fit_table()}
+{textwrap.indent(fit_table(), "  ")}
 - assembly_method: how the part joins other parts (heat-set inserts, captive nuts, self-tapping screws,
   through bolts, print-in-place, snap fit, glued multi-part, single part). If the request does not state it,
   set null and add a question that proposes the method you would use and why.
@@ -97,6 +94,12 @@ Rules:
 - Photos, when given, show the environment or mating parts; use what they show, but never read a dimension
   from a photo without a scale reference in it; ask instead."""
 
+INTAKE_SYSTEM = f"""You turn a person's request for a 3D-printed part into a requirement set for an FDM printer
+(@MACHINE@).
+
+Rules:
+{INTAKE_RULES}"""
+
 
 def for_machine(instructions: str, machine: Machine) -> str:
     return instructions.replace("@MACHINE@", machine.describe()).replace("@MATERIAL@", next(iter(machine.materials)))
@@ -114,8 +117,7 @@ def intake(request: str, machine: Machine, answers: list[str] | None = None, pho
     return ask(text, for_machine(INTAKE_SYSTEM, machine), requirements_schema(machine), tools=tools, read_dirs=dirs)[0]
 
 
-MODEL_SYSTEM = """You design parts for FDM printing on a @MACHINE@, by writing
-build123d (Python) code. Answer with action "run" and a complete script in `code`; it must assign the finished single solid to
+MODEL_RULES = """The script must assign the finished single solid to
 `part`, oriented as it will be printed and resting on z = 0, and declare your design intent in `intent`:
   intent = {"mirror": ["XZ"],                       # planes the part is symmetric across, if any
             "material_at": {"left rib": (x, y, z)},  # a point inside every feature that must exist
@@ -149,11 +151,25 @@ Design rules:
   are available).
 - Iterate until the run is valid, one solid with a watertight mesh, matches its intent, has no printability errors, and every
   requirement is verified by a printed measurement. Include checks for the assembly order, tool access and the number
-  of kinds of fasteners. Then answer with action "finish": a summary, and in `checks` each
-  requirement, its target, the measured value and pass or fail. Never mark a check passed that is not: when
+  of kinds of fasteners.
+- Record each requirement, its target, the measured value and pass or fail. Never mark a check passed that is not: when
   requirements conflict, report the one that cannot be met as failed, with the reason and your proposal in
-  `measured`, and the person is asked. The last acceptable run is the part that is kept.
+  `measured`, and the person is asked."""
+
+MODEL_SYSTEM = """You design parts for FDM printing on a @MACHINE@, by writing
+build123d (Python) code. Answer with action "run" and a complete script in `code`. """ + MODEL_RULES + """
+- When the run is acceptable, answer with action "finish": a summary, and in `checks` each requirement checked. The
+  last acceptable run is the part that is kept.
 - You have no tools: the script is run for you and its result is the next message."""
+
+CHECK_ITEM = {
+    "type": "object", "additionalProperties": False, "required": ["requirement", "target", "measured", "passed"],
+    "properties": {"requirement": {"type": "string"}, "target": {"type": "string"},
+                   "measured": {"type": "string"}, "passed": {"type": "boolean"}}}
+
+CHECKS_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["summary", "checks"],
+    "properties": {"summary": {"type": "string"}, "checks": {"type": "array", "items": CHECK_ITEM}}}
 
 MODEL_SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["action"],
@@ -161,10 +177,7 @@ MODEL_SCHEMA = {
         "action": {"type": "string", "enum": ["run", "finish"]},
         "code": {"type": "string", "description": "run: the complete build123d script"},
         "summary": {"type": "string", "description": "finish: what was designed"},
-        "checks": {"type": "array", "description": "finish: every requirement", "items": {
-            "type": "object", "additionalProperties": False, "required": ["requirement", "target", "measured", "passed"],
-            "properties": {"requirement": {"type": "string"}, "target": {"type": "string"},
-                           "measured": {"type": "string"}, "passed": {"type": "boolean"}}}}},
+        "checks": {"type": "array", "description": "finish: every requirement", "items": CHECK_ITEM}},
 }
 
 
@@ -181,13 +194,10 @@ def fastened(requirements: dict) -> bool:
     return any(m["fit_case"].startswith(("clearance", "insert", "nut_trap", "counterbore")) for m in requirements["mates"])
 
 
-def run_script(code: str, work: Path, n: int, machine: Machine) -> dict:
-    d = work / f"run{n:02d}"
-    d.mkdir(parents=True, exist_ok=True)
-    script = d / "part.py"
-    script.write_text(code)
+def run_file(script: Path, out_dir: Path, machine: Machine) -> dict:
+    """Runs a script in a separate process; part.step and part.stl are written into `out_dir`."""
     try:
-        proc = subprocess.run([sys.executable, "-m", "fab_agent.cad_runner", str(script), str(d),
+        proc = subprocess.run([sys.executable, "-m", "fab_agent.cad_runner", str(script), str(out_dir),
                                *map(str, (*machine.build_volume, machine.nozzle_mm))], cwd=ROOT,
                               capture_output=True, text=True, timeout=180)
     except subprocess.TimeoutExpired:
@@ -195,9 +205,49 @@ def run_script(code: str, work: Path, n: int, machine: Machine) -> dict:
     try:
         out = json.loads(proc.stdout.strip().splitlines()[-1])
     except (IndexError, json.JSONDecodeError):
-        out = {"ok": False, "error": (proc.stderr or proc.stdout)[-3000:]}
+        return {"ok": False, "error": (proc.stderr or proc.stdout)[-3000:] or f"no result, exit code {proc.returncode}"}
+    if out.get("ok") and not all((out_dir / name).is_file() for name in ("part.step", "part.stl")):
+        return {"ok": False, "error": "the run ended before the part was exported"}
+    return out
+
+
+def run_script(code: str, work: Path, n: int, machine: Machine) -> dict:
+    d = work / f"run{n:02d}"
+    d.mkdir(parents=True, exist_ok=True)
+    script = d / "part.py"
+    script.write_text(code)
+    out = run_file(script, d, machine)
     out["run_dir"] = str(d)
     return out
+
+
+def part_problems(out: dict) -> list[str]:
+    """Why a run is not an acceptable part, in plain sentences; empty when it is."""
+    if not out.get("ok"):
+        return [f"the script failed: {out.get('error', 'no result')}"]
+    found = []
+    if not out.get("valid"):
+        found.append("the solid is not valid")
+    if out.get("solids") != 1:
+        found.append(f"the script builds {out.get('solids')} solids; it must build exactly one")
+    if not out.get("watertight_mesh"):
+        found.append("the mesh is not watertight")
+    found += [f"intent: {f}" for f in out.get("intent_failures", [])]
+    found += [f"printability error, {f.get('kind')}: {f.get('message')}" for f in out.get("printability_errors", [])]
+    return found
+
+
+def unfastened(requirements: dict, tool_paths: int) -> bool:
+    """Whether the part is fastened but declares no path for a tool."""
+    return fastened(requirements) and not tool_paths
+
+
+def warning_lines(out: dict) -> list[str]:
+    return [f"{w['kind']}: {w['message']}" for w in out.get("printability_warnings", [])]
+
+
+def failed_checks(checks: list[dict]) -> list[str]:
+    return [f"{c['requirement']} (wanted: {c['target']}) is not met: {c['measured']}." for c in checks if not c["passed"]]
 
 
 def model(requirements: dict, work: Path, machine: Machine, previous: str | None = None, ask=ask_agent) -> dict:
@@ -221,19 +271,16 @@ def model(requirements: dict, work: Path, machine: Machine, previous: str | None
             stuck = None
             paths = 0
             out = run_script(reply["code"], work, runs, machine)
-            if (out.get("ok") and out.get("valid") and out.get("solids") == 1 and out.get("watertight_mesh") and not out.get("intent_failures")
-                    and not out.get("printability_errors")):
+            if not part_problems(out):
                 paths = out.get("tool_paths", 0)
-                last_good = {"code": reply["code"], "run_dir": out["run_dir"],
-                             "warnings": [f"{w['kind']}: {w['message']}" for w in out.get("printability_warnings", [])]}
+                last_good = {"code": reply["code"], "run_dir": out["run_dir"], "warnings": warning_lines(out)}
             message = "Result of the run:\n" + json.dumps(out)
         elif last_good is None:
             message = "Refused: no acceptable run yet (valid, one solid, watertight mesh, matches its intent, no printability errors)."
-        elif fastened(requirements) and not paths:
+        elif unfastened(requirements, paths):
             message = "Refused: the part is fastened, so `intent` needs a `tool_access` path for every fastener."
         elif not reply.get("checks") or not all(c["passed"] for c in reply["checks"]):
-            failed = [f"{c['requirement']} (wanted: {c['target']}) is not met: {c['measured']}. What should change?"
-                      for c in reply.get("checks") or [] if not c["passed"]]
+            failed = [f"{f} What should change?" for f in failed_checks(reply.get("checks") or [])]
             if failed and stuck is not None:
                 raise Conflict(failed)
             stuck = failed or None
@@ -244,3 +291,44 @@ def model(requirements: dict, work: Path, machine: Machine, previous: str | None
                     "finish": {"summary": reply.get("summary", ""), "checks": reply["checks"],
                                "warnings": last_good["warnings"]}, "runs": runs}
     raise RuntimeError(f"no acceptable part after {runs} runs")
+
+
+def rules(machine: Machine) -> str:
+    """Everything an agent needs to design a part for `machine` itself, as Markdown."""
+    schema = requirements_schema(machine)
+    strengths = schema["properties"]["print"]["properties"]["strength"]["enum"]
+    return for_machine(f"""# Designing a part for @MACHINE@
+
+A design is a folder with three files: `requirements.json`, `part.py` and `checks.json`. Check it with
+`pixi run fab check FOLDER` and turn it into a job with `pixi run fab prepare FOLDER`.
+
+## Allowed print settings
+
+- material: {", ".join(machine.materials)}
+- strength: {", ".join(strengths)}
+- fineness: {", ".join(machine.processes)}
+
+## Requirements: `requirements.json`
+
+Open questions go in `questions` while you wait for the person's answer; `fab prepare` needs it empty.
+
+{INTAKE_RULES}
+
+Schema:
+
+```json
+{json.dumps(schema, indent=2)}
+```
+
+## The part: `part.py`
+
+{MODEL_RULES}
+
+## The checks: `checks.json`
+
+One entry per requirement and per dimension in `requirements.json`, naming the dimension in `requirement`.
+
+```json
+{json.dumps(CHECKS_SCHEMA, indent=2)}
+```
+""", machine)

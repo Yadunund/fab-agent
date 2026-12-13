@@ -1,11 +1,40 @@
 # Agents
 
-fab-agent meets agents in two places: one does the design work inside it, and any agent can be its user.
+fab-agent works with agents in two ways. Your own agent can do the design work, or fab-agent can start one for you.
 
-## The agent that does the design work
+## Point your agent at this repository
 
-fab-agent hands an agent a prompt and gets JSON back. It validates the answer, runs the CAD script itself, and returns
-the measurements.
+Open this repository in Claude Code, Codex or any other coding agent and say what you want: "design a hook for my desk",
+"change the bracket so it clears the drawer". The agent follows [skills/design-part/SKILL.md](../skills/design-part/SKILL.md).
+It works under the same rules and the same checks as `fab make`, and it starts no second agent.
+
+The agent keeps a design in a folder, for example `out/designs/desk-hook/`:
+
+| File | What it holds |
+|---|---|
+| `requirements.json` | what was understood: dimensions, fits, joining method, looked-up specs, print settings |
+| `part.py` | the build123d script that builds the part |
+| `checks.json` | each requirement with its target, its measured value and whether it passed |
+
+Three commands do the work. All print JSON, except `rules`.
+
+| Command | What it does |
+|---|---|
+| `pixi run fab rules [--printer NAME]` | prints the rules and the JSON schemas for that printer |
+| `pixi run fab check FOLDER [--printer NAME]` | runs `part.py` and reports `accepted` and `problems`; writes `part.step` and `part.stl` into the folder |
+| `pixi run fab prepare FOLDER [--printer NAME]` | refuses and lists every reason unless the design is complete and accepted; otherwise slices, checks the print file and adds the job |
+
+`prepare` runs the script again and uses nothing else from the folder. It refuses a folder with open questions, no joining
+method, no checks, a check that failed, or checks older than the script or the requirements. Print settings come from `requirements.json`, so `--material`, `--strength` and `--fineness` are refused.
+
+The job then shows up in `pixi run fab serve`, with the same 3D view and the same list of what the design rests on.
+Starting a print still needs your word for that job; see the last point of [Sessions](#sessions).
+
+## fab make: an agent started for you
+
+For scripts and other programs, `fab make` and `fab answer` start a coding agent in the background to write the CAD.
+fab-agent hands it a prompt and gets JSON back. It validates the answer, runs the CAD script itself, and returns the
+measurements.
 
 | Agent | Setting | Tried end to end |
 |---|---|---|
@@ -25,7 +54,7 @@ command needs no memory: each prompt carries the conversation so far.
 for the first step and no tools for the design step. Any other command runs with whatever permissions you configured for
 it. The CAD script the agent writes runs on your machine as you, without a sandbox.
 
-## An agent as the user
+### Sessions
 
 Anything that can run a command can ask for a part and revise it.
 

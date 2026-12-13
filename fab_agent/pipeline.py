@@ -35,6 +35,27 @@ def new_session(request: str, photos: list[Path], printer: str = printers.MOCK) 
     return d
 
 
+def store_job(req: dict, finish: dict, stl: Path, step: Path, work: Path, jobs_dir: Path, machine, log=print) -> dict:
+    """Slices the part with the requirements' print preferences, checks the print file and adds the job with
+    requirements.json, design.json and part.step beside it. `finish` is {summary, checks, warnings}."""
+    prefs = PrintPreferences(**req["print"])
+    log(f"slice: {prefs.material}, {prefs.strength}, {prefs.fineness}")
+    sliced = slice_part(stl, work, machine, prefs)
+    store = JobStore(jobs_dir)
+    job = store.add(sliced)
+    report = check(job, prefs.material, machine)
+    store.save_report(job, report)
+    for name, text in (("requirements.json", json.dumps(req, indent=2, allow_nan=False)),
+                       ("design.json", json.dumps(finish, indent=2, allow_nan=False))):
+        (jobs_dir / job.sha256 / name).write_text(text)
+    shutil.copy2(step, jobs_dir / job.sha256 / "part.step")
+    log("checks: " + ("pass" if report["passed"] else "; ".join(report["failures"])))
+    return {"status": "ready" if report["passed"] else "checks_failed", "sha256": job.sha256,
+            "failures": report["failures"], "estimates": job.estimates(),
+            "max_nozzle_c": report["max_nozzle_c"], "max_bed_c": report["max_bed_c"],
+            "design_checks": finish["checks"], "warnings": finish["warnings"]}
+
+
 def run(session: Path, jobs_dir: Path, ask=design.ask_agent, log=print) -> dict:
     s = json.loads((session / "session.json").read_text())
     photos = [session / "photos" / n for n in s["photos"]]
@@ -57,23 +78,8 @@ def run(session: Path, jobs_dir: Path, ask=design.ask_agent, log=print) -> dict:
         return {"status": "questions", "session": session.name, "questions": conflict.questions, "requirements": req}
     (session / "design.json").write_text(json.dumps(result["finish"], indent=2))
     part.write_text(result["code"])
-
-    prefs = PrintPreferences(**req["print"])
-    log(f"slice: {prefs.material}, {prefs.strength}, {prefs.fineness}")
-    sliced = slice_part(result["stl"], session / "slice", machine, prefs)
-    store = JobStore(jobs_dir)
-    job = store.add(sliced)
-    report = check(job, prefs.material, machine)
-    store.save_report(job, report)
-    shutil.copy2(session / "requirements.json", jobs_dir / job.sha256 / "requirements.json")
-    shutil.copy2(session / "design.json", jobs_dir / job.sha256 / "design.json")
-    shutil.copy2(result["step"], jobs_dir / job.sha256 / "part.step")
-    log("checks: " + ("pass" if report["passed"] else "; ".join(report["failures"])))
-    return {"status": "ready" if report["passed"] else "checks_failed", "session": session.name, "printer": printer,
-            "sha256": job.sha256,
-            "failures": report["failures"], "estimates": job.estimates(),
-            "max_nozzle_c": report["max_nozzle_c"], "max_bed_c": report["max_bed_c"], "design_checks": result["finish"]["checks"],
-            "warnings": result["finish"]["warnings"],
+    out = store_job(req, result["finish"], result["stl"], result["step"], session / "slice", jobs_dir, machine, log)
+    return {"status": out.pop("status"), "session": session.name, "printer": printer, **out,
             "model_runs": result["runs"], "step": str(result["step"]), "stl": str(result["stl"])}
 
 

@@ -8,7 +8,10 @@
 | `pixi run fab answer SESSION "TEXT"` | answers a question or changes the design |
 | `pixi run fab serve [--printer NAME] [--port 8800] [--view-only]` | opens the review page. `--view-only` shows jobs in 3D and what the design rests on, never contacts a printer and cannot approve |
 | `pixi run fab approve JOB [--printer NAME]` | reviews and approves a job in the terminal. `--chat "WORDS"` is for an agent passing on your approval |
+| `pixi run fab rules [--printer NAME]` | prints the rules, fits, allowed settings and JSON schemas for designing a part yourself or with your own agent |
+| `pixi run fab check FOLDER [--printer NAME]` | runs the folder's `part.py` and prints `accepted` and `problems` as JSON; writes `part.step` and `part.stl` into the folder |
 | `pixi run fab prepare PART.stl [--material PLA] [--printer NAME]` | slices and checks a model you already have |
+| `pixi run fab prepare FOLDER [--printer NAME]` | the same for a design folder (`requirements.json`, `part.py`, `checks.json`): runs the script again, refuses with every reason unless the design is complete and every check passed, and otherwise adds the job. Print settings come from `requirements.json` |
 | `pixi run fab machines WORDS` | finds a printer model's name for `printers.toml` |
 | `pixi run fab try-printer NAME` | slices and checks test parts for a printer, without contacting it |
 | `pixi run fab status [--printer NAME]` | reads the printer's state |
