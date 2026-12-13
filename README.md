@@ -92,7 +92,7 @@ flowchart LR
 - **You hold the button.** One approval starts one job: one exact file, once, on one machine.
 
 <p align="center"><img src="assets/review.png" width="760" alt="Web page for the phone stand: an Approve and print button, the sliced part, print time, filament and temperatures"></p>
-<p align="center"><sub>The review page for the phone stand, shown as it will sit on the print bed. You can also approve in the terminal, or by telling your agent.</sub></p>
+<p align="center"><i>The review page for the phone stand, shown as it will sit on the print bed. You can also approve in the terminal, or by telling your agent.</i></p>
 
 ## Bring your own printer
 
