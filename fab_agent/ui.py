@@ -9,7 +9,11 @@ from __future__ import annotations
 import html
 import json
 import os
+import re
+import tempfile
+import zipfile
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
 from fastapi import FastAPI, Form, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
@@ -45,7 +49,23 @@ td.n{text-align:right;overflow-wrap:anywhere}
 button{width:100%;min-height:48px;border:0;border-radius:var(--radius);font:600 17px var(--font-body);cursor:pointer}
 .approve{background:var(--accent);color:#fff}.approve:focus-visible{outline:3px solid var(--ink)}
 a{color:var(--accent)}
+.viewer{position:relative;aspect-ratio:4/3;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);overflow:hidden}
+.viewer img,.viewer model-viewer{position:absolute;inset:0;width:100%;height:100%;border:0;border-radius:0}
+.viewer img{object-fit:contain}
+.viewer model-viewer{background:var(--surface);opacity:0;transition:opacity .2s;--poster-color:transparent}
+.viewer.on model-viewer{opacity:1}
+.viewer:not(.on) model-viewer{pointer-events:none}
+.bed{display:flex;gap:12px;align-items:center;margin-top:12px}.bed img{width:96px;flex:none}
+.specs tr{display:block;padding:8px 0;border-bottom:1px solid var(--line)}
+.specs td,.specs td:first-child:not(:only-child){display:block;width:auto;border:0;padding:0;overflow-wrap:anywhere}
+.rests h2{margin:0 0 8px;font:600 20px var(--font-display)}
+@media(min-width:700px){.specs,.specs tbody{display:block}.specs tr{display:grid;grid-template-columns:2fr 3fr 2fr;gap:12px}}
+.rests p{margin:0 0 12px}
 """
+
+MODEL_VIEWER = ("https://cdn.jsdelivr.net/npm/@google/model-viewer@4.4.0/dist/model-viewer.min.js",
+                "sha384-wjsPzEO+lXOf7d9csIDfAQpPt2OKuUU3m0K9qsdKIuzX4N8czSF6hdh23eAbZa3p")
+ACCENT = (0xC4, 0x42, 0x0F, 255)
 
 
 def page(title: str, body: str) -> HTMLResponse:
@@ -78,15 +98,122 @@ def design_warnings(job) -> dict[str, list[str]]:
     return found
 
 
-def create_app(jobs_dir: Path, printer: Printer, approver: str = "person") -> FastAPI:
+def _mesh_from_step(path: Path):
+    import numpy as np
+    import trimesh
+    from build123d import import_step
+    verts, faces = import_step(str(path)).tessellate(0.05, 0.2)
+    return trimesh.Trimesh(np.array([(v.X, v.Y, v.Z) for v in verts]), np.array(faces))
+
+
+def _mesh_from_3mf(path: Path):
+    """The mesh of a .gcode.3mf's build items, in the file's millimetres, components and transforms resolved."""
+    import numpy as np
+    import trimesh
+
+    def local(tag):
+        return tag.rsplit("}", 1)[-1]
+
+    def matrix(text):
+        m = np.eye(4)
+        if text:
+            m[:3, :4] = np.array(text.split(), dtype=float).reshape(4, 3).T
+        return m
+
+    with zipfile.ZipFile(path) as z:
+        models = {n: ET.fromstring(z.read(n)) for n in z.namelist() if n.endswith(".model")}
+    objects = {(n, o.get("id")): o for n, root in models.items() for o in root.iter() if local(o.tag) == "object"}
+    parts: list = []
+
+    def emit(file, obj, to_world):
+        for child in obj:
+            if local(child.tag) == "mesh":
+                v = np.array([[float(x.get(k)) for k in "xyz"] for x in child.iter() if local(x.tag) == "vertex"])
+                f = np.array([[int(t.get(k)) for k in ("v1", "v2", "v3")] for t in child.iter() if local(t.tag) == "triangle"])
+                parts.append(trimesh.Trimesh(v, f).apply_transform(to_world))
+            elif local(child.tag) == "components":
+                for c in child:
+                    ref = (c.get("{http://schemas.microsoft.com/3dmanufacturing/production/2015/06}path", "").lstrip("/") or file, c.get("objectid"))
+                    emit(ref[0], objects[ref], to_world @ matrix(c.get("transform")))
+
+    root_name = "3D/3dmodel.model"
+    for item in next(e for e in models[root_name].iter() if local(e.tag) == "build"):
+        emit(root_name, objects[(root_name, item.get("objectid"))], matrix(item.get("transform")))
+    return trimesh.util.concatenate(parts)
+
+
+def build_glb(job_dir: Path, job_file: Path) -> Path | None:
+    """The part as binary glTF (metres, y-up, orange, smooth-shaded) cached as part.glb, or None without a source."""
+    out = job_dir / "part.glb"
+    if out.exists():
+        return out
+    import numpy as np
+    import trimesh
+    step = job_dir / "part.step"
+    try:
+        mesh = _mesh_from_step(step) if step.exists() else _mesh_from_3mf(job_file)
+    except Exception:               # the page then shows the slicer's picture; a part that cannot be drawn can still be reviewed
+        return None
+    if mesh.is_empty:
+        return None
+    mesh.apply_scale(0.001)
+    mesh.apply_transform(np.array([[1, 0, 0, 0], [0, 0, 1, 0], [0, -1, 0, 0], [0, 0, 0, 1]], dtype=float))
+    mesh = trimesh.graph.smooth_shade(mesh, angle=np.radians(35))
+    mesh.visual = trimesh.visual.TextureVisuals(material=trimesh.visual.material.PBRMaterial(
+        baseColorFactor=ACCENT, metallicFactor=0.0, roughnessFactor=0.55, name="part"))
+    with tempfile.NamedTemporaryFile(dir=job_dir, suffix=".glb", delete=False) as f:
+        tmp = Path(f.name)
+    tmp.write_bytes(trimesh.Scene(mesh).export(file_type="glb"))
+    tmp.replace(out)
+    return out
+
+
+def rests_on(job) -> str:
+    """The requirements' summary and specs as a block; every value is untrusted text."""
+    req = job.path.parent / "requirements.json"
+    if not req.exists():
+        return ""
+    try:
+        data = json.loads(req.read_text())
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    summary = str(data.get("summary") or "")
+    rows = []
+    for sp in data.get("specs") or []:
+        if not isinstance(sp, dict):
+            continue
+        src = str(sp.get("source") or "").strip()
+        if src.lower() == "assumed":
+            cell = '<span class="pill warn">assumed</span>'
+        elif re.match(r"https?://\S+$", src, re.I):
+            cell = f'<a href="{html.escape(src)}" rel="noopener noreferrer">{html.escape(src)}</a>'
+        else:
+            cell = html.escape(src)
+        rows.append(f'<tr><td><span class="quiet">{html.escape(str(sp.get("item") or ""))}</span><br>'
+                    f'{html.escape(str(sp.get("spec") or ""))}</td><td class="mono">{html.escape(str(sp.get("value") or ""))}</td>'
+                    f'<td class="quiet">{cell}</td></tr>')
+    if not summary and not rows:
+        return ""
+    return ('<div class="block rests"><h2>What the design rests on</h2>'
+            + (f"<p>{html.escape(summary)}</p>" if summary else "")
+            + (f'<table class="specs">{"".join(rows)}</table>' if rows else "") + "</div>")
+
+
+def create_app(jobs_dir: Path, printer: Printer | None, approver: str = "person", view_only: bool = False) -> FastAPI:
+    if printer is None and not view_only:
+        raise ValueError("a printer is required unless the page is view only")
     store = JobStore(jobs_dir)
     app = FastAPI(title="fab-agent")
 
-    printer_name = "simulated printer" if printer.name == MOCK else printer.name
+    printer_name = "" if printer is None else "simulated printer" if printer.name == MOCK else printer.name
+    status_span = ('<span class="mono quiet">view only</span>' if view_only
+                   else '<span id="printer" class="mono quiet">printer: …</span>')
 
     def title_block(name: str, sub: str) -> str:
         return (f'<div class="block title"><h1>{html.escape(name)}</h1>'
-                f'<span id="printer" class="mono quiet">printer: …</span>'
+                f'{status_span}'
                 f'<span class="quiet">{html.escape(sub)}</span><span class="quiet">{html.escape(printer_name)}</span></div>')
 
     @app.get("/", response_class=HTMLResponse)
@@ -124,16 +251,33 @@ def create_app(jobs_dir: Path, printer: Printer, approver: str = "person") -> Fa
             action = (f'<div class="block"><span class="pill good">approved</span> '
                       f'for {html.escape(approval.printer or "an earlier version")}, {"sent" if approval.used_at else "not sent"} '
                       f'<span class="quiet mono">{html.escape(approval.approved_at)} via {html.escape(approval.via)}</span></div>')
-        if rep.get("passed"):
+        if view_only:
+            action += '<div class="block quiet">View only: approve in chat or in the terminal</div>'
+        elif rep.get("passed"):
             action += (f'<form class="block" method="post" action="/job/{j.sha256}/approve">'
                       f'<input type="hidden" name="sha256" value="{j.sha256}">'
                       f'<button class="approve" type="submit">Approve and print {j.sha256[:8]}</button></form>')
         else:
             action += '<div class="block"><span class="pill bad">cannot be approved</span> fix the failed checks first</div>'
-        body = (title_block(display_name(j), f"job {j.sha256[:12]}") + action +
-                f'<div class="grid"><div class="block"><img alt="sliced plate" src="/job/{j.sha256}/preview.png"></div>'
+        name = display_name(j)
+        plate = f'<img alt="the sliced plate" src="/job/{j.sha256}/preview.png">'
+        if build_glb(j.path.parent, j.path):
+            src, sri = MODEL_VIEWER
+            view = (f'<div class="viewer" id="viewer">{plate}'
+                    f'<model-viewer src="/job/{j.sha256}/model.glb" alt="3D model of {html.escape(name)}; drag to turn it" '
+                    f'aria-label="3D model of {html.escape(name)}; drag to turn it" camera-controls touch-action="pan-y" '
+                    f'exposure="0.75" shadow-intensity="1" shadow-softness="1" interaction-prompt="none"></model-viewer></div>'
+                    f'<div class="bed"><img alt="the part as it lies on the print bed" src="/job/{j.sha256}/preview.png">'
+                    f'<span class="quiet">as it lies on the print bed</span></div>'
+                    f'<script type="module" src="{src}" integrity="{sri}" crossorigin="anonymous"></script>'
+                    '<script>document.querySelector("model-viewer").addEventListener("load",()=>'
+                    'document.getElementById("viewer").classList.add("on"))</script>')
+        else:
+            view = f'<div class="viewer">{plate}</div>'
+        body = (title_block(name, f"job {j.sha256[:12]}") + action +
+                f'<div class="grid"><div class="block">{view}</div>'
                 f'<div><div class="block"><table>{checks}</table></div><div class="block"><table>{info}</table></div></div></div>'
-                '<p><a href="/">All jobs</a></p>')
+                + rests_on(j) + '<p><a href="/">All jobs</a></p>')
         return page(display_name(j), body)
 
     @app.get("/job/{sha}/preview.png")
@@ -143,8 +287,21 @@ def create_app(jobs_dir: Path, printer: Printer, approver: str = "person") -> Fa
             raise HTTPException(404)
         return Response(png, media_type="image/png")
 
+    @app.get("/job/{sha}/model.glb")
+    def model(sha: str):
+        try:
+            j = store.get(sha)
+        except KeyError:
+            raise HTTPException(404)
+        glb = build_glb(j.path.parent, j.path)
+        if glb is None:
+            raise HTTPException(404)
+        return Response(glb.read_bytes(), media_type="model/gltf-binary", headers={"Cache-Control": "private, max-age=86400"})
+
     @app.post("/job/{sha}/approve")
     def approve(sha: str, sha256: str = Form(...)):
+        if view_only:
+            raise HTTPException(403, "view only: approve in chat or in the terminal")
         j = store.get(sha)
         if sha256 != j.sha256:
             raise HTTPException(409, "the job shown is not the job on file")
@@ -156,6 +313,8 @@ def create_app(jobs_dir: Path, printer: Printer, approver: str = "person") -> Fa
 
     @app.get("/api/status")
     def status():
+        if printer is None:
+            return {"state": "view only"}
         try:
             s = printer.status().to_dict()
             s.pop("details")

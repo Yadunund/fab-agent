@@ -3,7 +3,7 @@
   python -m fab_agent prepare PART.stl [--material PLA|PETG|TPU] [--strength light|standard|strong]
                                        [--fineness draft|standard|fine] [--printer mock|NAME]
       slice for that printer, run the safety checks, add the job to the job store
-  python -m fab_agent serve [--printer mock|NAME] [--host 127.0.0.1] [--port 8800]
+  python -m fab_agent serve [--printer mock|NAME] [--view-only] [--host 127.0.0.1] [--port 8800]
       the web page (review, approve and print, printer status); starts the mock printer when that is the target
   python -m fab_agent approve JOB [--printer mock|NAME] [--chat "WORDS"]
       review a job in the terminal and print it; JOB is the start of its sha256. With --chat, an agent passes on the
@@ -52,6 +52,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--printer", default=printers.MOCK)
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--port", type=int, default=8800)
+    s.add_argument("--view-only", action="store_true")
     ap_ = sub.add_parser("approve")
     ap_.add_argument("job")
     ap_.add_argument("--printer", default=printers.MOCK)
@@ -126,6 +127,9 @@ def main(argv: list[str] | None = None) -> int:
         import uvicorn
         from fab_agent.ui import create_app
         try:
+            if a.view_only:
+                uvicorn.run(create_app(JOBS, None, view_only=True), host=a.host, port=a.port)
+                return 0
             with printers.connect(a.printer) as printer:
                 uvicorn.run(create_app(JOBS, printer), host=a.host, port=a.port)
         except RuntimeError as err:

@@ -6,7 +6,7 @@
 |---|---|
 | `pixi run fab make "REQUEST" [--photo FILE ...] [--printer NAME]` | designs a part. Say the material (PLA, PETG, TPU), strength (light, standard, strong) or fineness (draft, standard, fine) in the request if they matter |
 | `pixi run fab answer SESSION "TEXT"` | answers a question or changes the design |
-| `pixi run fab serve [--printer NAME] [--port 8800]` | opens the review page |
+| `pixi run fab serve [--printer NAME] [--port 8800] [--view-only]` | opens the review page. `--view-only` shows jobs in 3D and what the design rests on, never contacts a printer and cannot approve |
 | `pixi run fab approve JOB [--printer NAME]` | reviews and approves a job in the terminal. `--chat "WORDS"` is for an agent passing on your approval |
 | `pixi run fab prepare PART.stl [--material PLA] [--printer NAME]` | slices and checks a model you already have |
 | `pixi run fab machines WORDS` | finds a printer model's name for `printers.toml` |

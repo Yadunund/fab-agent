@@ -92,7 +92,8 @@ flowchart LR
 - **You hold the button.** One approval starts one job: one exact file, once, on one machine.
 
 <p align="center"><img src="assets/review.png" width="760" alt="Web page for the phone stand: an Approve and print button, the sliced part, print time, filament and temperatures"></p>
-<p align="center"><i>The review page for the phone stand, shown as it will sit on the print bed. You can also approve in the terminal, or by telling your agent.</i></p>
+<p align="center"><i>The review page for the phone stand, shown as it will sit on the print bed. You can turn the part in 3D, and also approve in
+the terminal or by telling your agent.</i></p>
 
 ## Bring your own printer
 
@@ -133,7 +134,7 @@ The goal: describe a product, and get something you can build on any machine, so
 
 **Now: single parts you can trust**
 - Hole sizes corrected for each filament
-- 3D view on the review page, print progress and failure notices
+- Print progress and failure notices on the review page
 
 **Next: more ways to make things**
 - CNC milling, then turning, laser cutting, sheet metal and more
