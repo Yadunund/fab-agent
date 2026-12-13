@@ -2,7 +2,6 @@
 # Fetch and build the external tools fab-agent drives. Each step is skipped when its output exists.
 #   OrcaSlicer 2.5.3 (AppImage, extracted) and its profiles for popular printers
 #   bambu-rs (printer client, patched for binary FTPS transfers)
-#   fakebambu (mock A1 for tests)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$PWD
@@ -35,7 +34,6 @@ clone_patched() {  # repo dir patch
   fi
 }
 clone_patched sksat/bambu-rs bambu-rs bambu-rs-ftp-binary-mode.patch
-[ -d external/fakebambu ] || git clone -q --depth 1 https://www.github.com/jc21/fakebambu.git external/fakebambu
 
 if [ ! -x .tools/cargo-target/release/bambu ]; then
   echo "== bambu-rs"
@@ -45,9 +43,4 @@ if [ ! -x .tools/cargo-target/release/bambu ]; then
     cargo build --release --locked --manifest-path external/bambu-rs/Cargo.toml
 fi
 
-if [ ! -x .tools/bin/fakebambu ]; then
-  echo "== fakebambu"
-  pixi run -e printer go build -C external/fakebambu -o "$ROOT/.tools/bin/fakebambu" .
-fi
-
-echo "tools ready: $(ls .tools/orca/squashfs-root/AppRun .tools/cargo-target/release/bambu .tools/bin/fakebambu | tr '\n' ' ')"
+echo "tools ready: $(ls .tools/orca/squashfs-root/AppRun .tools/cargo-target/release/bambu | tr '\n' ' ')"

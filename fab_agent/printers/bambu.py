@@ -9,15 +9,14 @@ import shutil
 import socket
 import subprocess
 import tempfile
-import time
 from pathlib import Path
 
 from fab_agent.job import Approval, Job
 from fab_agent.printers.base import Machine, Material, Printer, PrinterRefused, State, Status
+from fab_agent.printers.simulated_a1 import HOST, SimulatedA1
 
 ROOT = Path(__file__).resolve().parents[2]
 CLIENT = ROOT / ".tools/cargo-target/release/bambu"
-SIMULATOR = ROOT / ".tools/bin/fakebambu"
 
 PROFILES = ROOT / "external/orca-profiles/resources/profiles/BBL"
 PLATE = "Textured PEI Plate"
@@ -111,28 +110,18 @@ SIMULATED_A1 = {"ip": "127.0.0.1", "serial": "0940000MOCK0001", "access_code": "
 
 @contextlib.contextmanager
 def simulated_a1(**changes):
-    """A simulated A1 on this machine while the block runs; one that is already up, or not built, is left as it is."""
+    """A simulated A1 on this machine while the block runs. One that already answers on the port is used as it is, so that
+    `fab status` sees the print that `fab serve` started."""
     c = SIMULATED_A1 | changes
-    printer = BambuA1("mock", **c)
+    if c["ip"] != HOST:
+        raise ValueError(f"the simulated A1 runs on {HOST} only, not {c['ip']}")
 
     def up() -> bool:
         with socket.socket() as s:
-            return s.connect_ex((c["ip"], c["mqtt_port"])) == 0
+            return c["mqtt_port"] != 0 and s.connect_ex((c["ip"], c["mqtt_port"])) == 0
 
-    if up() or not SIMULATOR.exists():
-        yield printer
+    if up():
+        yield BambuA1("mock", **c)
         return
-    with tempfile.TemporaryDirectory() as data:
-        proc = subprocess.Popen([str(SIMULATOR), "-model", BambuA1.model, "-serial", c["serial"], "-access-code", c["access_code"],
-                                 "-mqtt-port", str(c["mqtt_port"]), "-ftp-port", str(c["ftps_port"]), "-preview-port", "16000",
-                                 "-ftp-passive-port-start", "51000", "-no-discovery", "-interface", c["ip"],
-                                 "-data-dir", data, "-log-level", "warn"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        try:
-            for _ in range(100):
-                if up():
-                    break
-                time.sleep(0.1)
-            yield printer
-        finally:
-            proc.terminate()
-            proc.wait(timeout=10)
+    with SimulatedA1(c["serial"], c["access_code"], mqtt_port=c["mqtt_port"], ftps_port=c["ftps_port"]) as sim:
+        yield BambuA1("mock", **c | {"mqtt_port": sim.mqtt_port, "ftps_port": sim.ftps_port})

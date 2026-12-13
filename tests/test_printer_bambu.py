@@ -3,12 +3,12 @@
 import pytest
 
 from fab_agent import printers
-from fab_agent.printers.bambu import A1, CLIENT, SIMULATED_A1, SIMULATOR, STATES, BambuA1, simulated_a1
+from fab_agent.printers.bambu import A1, CLIENT, STATES, BambuA1, simulated_a1
 from fab_agent.printers.base import Printer, State
 from fab_agent.printers.contract import PrinterContract
 from test_sim_protocol import free_port
 
-built = pytest.mark.skipif(not (SIMULATOR.exists() and CLIENT.exists()), reason="simulated printer or client not built")
+built = pytest.mark.skipif(not CLIENT.exists(), reason="printer client not built")
 
 
 @built

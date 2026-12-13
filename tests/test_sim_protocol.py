@@ -1,20 +1,24 @@
-"""The printer client against the mock A1: upload, guarded start, stop."""
+"""The printer client against the simulated A1: upload, guarded start, stop."""
 
+import ftplib
 import json
 import socket
+import ssl
 import subprocess
+import threading
 import time
 import zipfile
 from pathlib import Path
 
 import pytest
 
+from fab_agent.printers.simulated_a1 import SimulatedA1
+
 ROOT = Path(__file__).resolve().parents[1]
-MOCK = ROOT / ".tools/bin/fakebambu"
 CLIENT = ROOT / ".tools/cargo-target/release/bambu"
 SERIAL, CODE = "0940000SMOKE01", "87654321"
 
-pytestmark = pytest.mark.skipif(not (MOCK.exists() and CLIENT.exists()), reason="mock printer or client not built")
+pytestmark = pytest.mark.skipif(not CLIENT.exists(), reason="printer client not built")
 
 
 def free_port() -> int:
@@ -25,24 +29,10 @@ def free_port() -> int:
 
 @pytest.fixture
 def printer(tmp_path):
-    mqtt, ftp, preview, passive = free_port(), free_port(), free_port(), 51000 + free_port() % 1000
-    proc = subprocess.Popen([str(MOCK), "-model", "a1", "-serial", SERIAL, "-access-code", CODE,
-                             "-mqtt-port", str(mqtt), "-ftp-port", str(ftp), "-preview-port", str(preview),
-                             "-ftp-passive-port-start", str(passive), "-no-discovery", "-interface", "127.0.0.1",
-                             "-data-dir", str(tmp_path), "-log-level", "warn"],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    deadline = time.time() + 10
-    while time.time() < deadline:
-        try:
-            socket.create_connection(("127.0.0.1", mqtt), timeout=0.2).close()
-            break
-        except OSError:
-            time.sleep(0.1)
-    args = ["--ip", "127.0.0.1", "--serial", SERIAL, "--access-code", CODE, "--model", "a1",
-            "--mqtt-port", str(mqtt), "--ftps-port", str(ftp)]
-    yield args, tmp_path
-    proc.terminate()
-    proc.wait(timeout=10)
+    with SimulatedA1(SERIAL, CODE, root=tmp_path) as sim:
+        args = ["--ip", "127.0.0.1", "--serial", SERIAL, "--access-code", CODE, "--model", "a1",
+                "--mqtt-port", str(sim.mqtt_port), "--ftps-port", str(sim.ftps_port)]
+        yield args, tmp_path
 
 
 def bambu(*args, timeout=60):
@@ -71,3 +61,120 @@ def test_status_upload_guard_start_stop(printer, sliced_probe):
 
     stop = bambu("job", "stop", *conn, "--confirm")
     assert stop.returncode == 0, stop.stderr
+
+
+def test_a_wrong_access_code_is_refused_on_both_ports(printer):
+    conn, _ = printer
+    at = conn.index("--access-code") + 1
+    wrong = [*conn[:at], "00000000", *conn[at + 1:]]
+    assert bambu("status", *wrong).returncode != 0
+    assert bambu("file", "ls", *wrong).returncode != 0
+
+
+def test_files_come_back_as_stored_and_are_listed_and_deleted(printer, tmp_path):
+    conn, store = printer
+    blob = tmp_path / "blob.bin"
+    blob.write_bytes(bytes(range(256)) * 4000 + b"\r\n\r\n\x00")
+    assert bambu("file", "upload", str(blob), *conn).returncode == 0
+    assert (store / "uploads" / "blob.bin").read_bytes() == blob.read_bytes()
+    assert "blob.bin" in bambu("file", "ls", *conn).stdout
+    back = tmp_path / "back.bin"
+    assert bambu("file", "download", "/blob.bin", "--out", str(back), *conn).returncode == 0
+    assert back.read_bytes() == blob.read_bytes()
+    assert bambu("file", "rm", "/blob.bin", *conn, "--confirm").returncode == 0
+    assert not (store / "uploads" / "blob.bin").exists()
+
+
+def test_a_print_runs_to_finish_and_a_second_start_while_printing_is_refused(tmp_path, sliced_probe):
+    md5 = zipfile.ZipFile(sliced_probe).read("Metadata/plate_1.gcode.md5").decode().strip()
+    with SimulatedA1(SERIAL, CODE, root=tmp_path, print_s=3, tick_s=0.2) as sim:
+        conn = ["--ip", "127.0.0.1", "--serial", SERIAL, "--access-code", CODE, "--model", "a1",
+                "--mqtt-port", str(sim.mqtt_port), "--ftps-port", str(sim.ftps_port)]
+        assert bambu("file", "upload", str(sliced_probe), *conn).returncode == 0
+        start = ["job", "start", f"/{sliced_probe.name}", *conn, "--expect-md5", md5, "--confirm"]
+        assert bambu(*start).returncode == 0
+        busy = bambu(*start)
+        assert busy.returncode == 5, busy.stderr
+        seen = set()
+        end = time.time() + 15
+        while time.time() < end:
+            state = json.loads(bambu("status", *conn, "--json").stdout)
+            seen.add(state["gcode_state"])
+            if state["gcode_state"] == "FINISH":
+                break
+            time.sleep(0.3)
+        assert state["gcode_state"] == "FINISH" and state["mc_percent"] == 100 and "RUNNING" in seen
+
+
+def test_several_clients_at_once_and_a_clean_shutdown(tmp_path):
+    with SimulatedA1(SERIAL, CODE, root=tmp_path) as sim:
+        conn = ["--ip", "127.0.0.1", "--serial", SERIAL, "--access-code", CODE, "--model", "a1",
+                "--mqtt-port", str(sim.mqtt_port), "--ftps-port", str(sim.ftps_port)]
+        runs = [subprocess.Popen([str(CLIENT), "status", *conn, "--json"], stdout=subprocess.PIPE) for _ in range(6)]
+        assert all(json.loads(p.communicate()[0])["gcode_state"] == "IDLE" for p in runs)
+        idle = subprocess.Popen([str(CLIENT), "status", *conn, "--watch", "--timeout", "30"], stdout=subprocess.DEVNULL)
+        time.sleep(0.5)
+    idle.kill()
+    idle.wait()
+    assert not [t for t in threading.enumerate() if t.name == "simulated-a1"]
+    for port in (sim.mqtt_port, sim.ftps_port):
+        with socket.socket() as s:
+            assert s.connect_ex(("127.0.0.1", port)) != 0
+    assert not Path(sim.tmp.name).exists()
+
+
+def tls_client(port: int) -> ssl.SSLSocket:
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+    return ctx.wrap_socket(socket.create_connection(("127.0.0.1", port), 10))
+
+
+def test_an_upload_that_breaks_off_is_not_kept(tmp_path):
+    with SimulatedA1(SERIAL, CODE, root=tmp_path) as sim, tls_client(sim.ftps_port) as control:
+        replies = control.makefile("r", newline="\r\n")
+
+        def ask(line=""):
+            if line:
+                control.sendall(line.encode() + b"\r\n")
+            return replies.readline()
+
+        ask(), ask("USER bblp"), ask(f"PASS {CODE}")
+        port = ftplib.parse229(ask("EPSV").strip(), ("127.0.0.1", 0))[1]
+        control.sendall(b"STOR part.bin\r\n")
+        data = tls_client(port)
+        data.sendall(b"x" * 1_000_000)
+        assert ask().startswith("150")
+        data.close()                            # no TLS close: the client is gone
+        assert ask().startswith("426")
+        assert not list((tmp_path / "uploads").iterdir())
+        assert ask("DELE part.bin").startswith("550")
+
+
+def test_malformed_commands_are_answered_and_the_connection_stays_up(tmp_path):
+    def text(s: str) -> bytes:
+        return len(s).to_bytes(2, "big") + s.encode()
+
+    def packet(kind: int, body: bytes) -> bytes:
+        size, rest = bytearray(), len(body)
+        while rest > 127:
+            size.append(rest % 128 | 0x80)
+            rest //= 128
+        return bytes([kind, *size, rest]) + body
+
+    with SimulatedA1(SERIAL, CODE, root=tmp_path) as sim, tls_client(sim.mqtt_port) as c:
+        c.sendall(packet(0x10, text("MQTT") + bytes([4, 0xC2, 0, 60]) + text("t") + text("bblp") + text(CODE)))
+        assert c.recv(4) == bytes([0x20, 2, 0, 0])
+        for body in ([1], "x", {"print": {"command": "project_file", "param": "x"}}, {"print": {"command": "project_file", "url": 5}},
+                     {"print": {"command": "print_speed", "param": "abc"}}):
+            c.sendall(packet(0x30, text(sim.request) + json.dumps(body).encode()))
+        got = b""
+        while got.count(b'"result": "fail"') < 3:
+            chunk = c.recv(4096)
+            assert chunk, "connection closed"
+            got += chunk
+
+
+def test_the_simulated_printer_never_uses_another_address():
+    from fab_agent.printers.bambu import simulated_a1
+    with pytest.raises(ValueError, match="127.0.0.1 only"), simulated_a1(ip="10.0.0.9"):
+        pass

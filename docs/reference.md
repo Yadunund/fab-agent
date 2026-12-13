@@ -89,5 +89,5 @@ filament, then corrected with the slicer's hole compensation setting, where +0.1
 `serve` listens on this computer only. `--host 0.0.0.0` opens the page to your network, where **anyone who can reach it
 can approve a print**; use it only on a network you trust.
 
-The printer client is [bambu-rs](https://github.com/sksat/bambu-rs); tests run against the
-[fakebambu](https://github.com/jc21/fakebambu) mock. The client carries a small patch in [`sim/patches/`](../sim/patches/).
+The printer client is [bambu-rs](https://github.com/sksat/bambu-rs), with a small patch in [`sim/patches/`](../sim/patches/).
+Tests run against a [simulated A1](../fab_agent/printers/simulated_a1.py).

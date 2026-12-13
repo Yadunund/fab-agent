@@ -30,12 +30,9 @@ matplotlib = "*"
 pillow = "*"
 
 [feature.printer.dependencies]
-go = "*"
 rust = "*"
 
 [feature.printer.activation.env]
-GOMODCACHE = "$PIXI_PROJECT_ROOT/.tools/go/mod"
-GOCACHE = "$PIXI_PROJECT_ROOT/.tools/go/cache"
 CARGO_HOME = "$PIXI_PROJECT_ROOT/.tools/cargo"
 CARGO_TARGET_DIR = "$PIXI_PROJECT_ROOT/.tools/cargo-target"
 
