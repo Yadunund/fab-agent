@@ -55,7 +55,7 @@ You need [pixi](https://pixi.sh), `git`, `curl`, `xvfb-run`, CMake, a C compiler
 
 ```bash
 git clone https://github.com/Yadunund/fab-agent && cd fab-agent
-pixi run setup                # downloads the slicer, builds a simulated printer
+pixi run setup                # downloads the slicer, builds the printer client
 pixi run fab make "Headphone hook that screws under a desk with two M4 wood screws, holds a 40 mm wide headband"
 pixi run fab serve            # review it at http://127.0.0.1:8800
 ```
