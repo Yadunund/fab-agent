@@ -126,8 +126,9 @@ measured. See [docs/agent-guide.md](docs/agent-guide.md).
 <p align="center"><img src="assets/parts/camera_mount.png" width="460" alt="Orange bracket screwed to the back of a dark box the size of the camera"></p>
 
 > **Example: a camera mount.** It holds an Intel RealSense D455 under the top plate of a LeKiwi robot: three M3 screws into nuts
-  > held in the part, two M4 screws for the camera, and nothing above the plate.
-  
+> held in the part, two M4 screws for the camera, and nothing above the plate. **Printed in PLA, tested and works.** The whole
+> part is [one Python file](examples/lekiwi_d455_mount/), with its thicknesses chosen by a stiffness sweep.
+
 ## Roadmap
 
 The goal: describe a product, and get something you can build on any machine, source and ship.
