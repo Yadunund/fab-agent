@@ -1,6 +1,8 @@
 <h1 align="center">fab-agent</h1>
 
-<p align="center"><b>Describe a part. Get one you can print.</b></p>
+<p align="center"><b>Describe a part. Get it made.</b></p>
+
+<p align="center">An agent for manufacturing requests. It makes parts by 3D printing today; CNC and other processes are next.</p>
 
 <p align="center">
   <img src="assets/hero.gif" width="880" alt="A one-sentence request for a headphone hook becomes a 3D model, passes 16 of 16 checks, is sliced, and waits for approval to print">
@@ -19,8 +21,14 @@
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-c4420f"></a>
 </p>
 
-fab-agent turns a request into a CAD model (STEP and STL) and a print file. It looks up the size of the things your part
-must fit, and has every requirement measured on the finished model. **Nothing prints until you approve it.**
+Ask for a part in your own words. fab-agent works out the requirements, looks up the size of the things it must fit, designs
+it in CAD, measures the result, prepares the job for your machine and, once you approve, starts it.
+**Nothing is made until you approve it.**
+
+| Process | Support |
+|---|---|
+| **3D printing** (PLA, PETG, TPU) | works today: [see which printers](#bring-your-own-printer) |
+| CNC milling, turning, laser cutting, sheet metal | [planned](#roadmap) |
 
 ## Made from a short request
 
@@ -66,9 +74,11 @@ More options, such as photos and print strength, are in the [reference](docs/ref
 
 ## How it works
 
+The steps are the same for any process. Designing for 3D printing, slicing and talking to printers are what exists so far.
+
 ```mermaid
 flowchart LR
-  A["Ask"] --> B["Look up<br>sizes"] --> C["Design<br>and measure"] --> D["Slice<br>and check"] --> E["You<br>approve"] --> F["Print"]
+  A["Ask"] --> B["Look up<br>sizes"] --> C["Design<br>and measure"] --> D["Prepare the job<br>and check it"] --> E["You<br>approve"] --> F["Make"]
   B -- "questions" --> A
   C -- "fix" --> C
 ```
@@ -77,9 +87,9 @@ flowchart LR
 - **It asks when something blocks the design.** If requirements conflict, you get a question, not a part that quietly misses one.
 - **It designs for real hardware.** It works from a table of [20 common fits](docs/reference.md#fits): screws, nuts, inserts, bearings, extrusion.
 - **It designs for assembly.** Every screw has room for its tool, and it uses as few kinds of fasteners as it can.
-- **It checks the model.** The part must be one closed solid that fits the printer, with features where they were meant to be.
+- **It checks the model.** The part must be one closed solid that fits the machine, with features where they were meant to be.
   Thin walls and steep overhangs are flagged for you to look at.
-- **You hold the button.** One approval starts one print of one exact file on one printer.
+- **You hold the button.** One approval starts one job: one exact file, once, on one machine.
 
 <p align="center"><img src="assets/review.png" width="760" alt="Web page for the phone stand: an Approve and print button, the sliced part, print time, filament and temperatures"></p>
 <p align="center"><sub>The review page for the phone stand, shown as it will sit on the print bed. You can also approve in the terminal, or by telling your agent.</sub></p>
@@ -122,26 +132,24 @@ measured. See [docs/agent-guide.md](docs/agent-guide.md).
 The goal: describe a product, and get something you can build on any machine, source and ship.
 
 **Now: single parts you can trust**
-- [x] First part printed on a real A1, started from chat
-- [ ] Hole sizes corrected for each filament
-- [ ] 3D view on the review page, print progress and failure notices
+- Hole sizes corrected for each filament
+- 3D view on the review page, print progress and failure notices
 
-**Next: any machine**
-- [x] One common interface for 3D printers of any brand
-- [ ] Proven on real printers from other makers, and other kinds of 3D printing
-- [ ] CNC milling, then turning, laser cutting, sheet metal and more
-- [ ] Design rules and safety checks for each process, and help choosing the right one for a part
+**Next: more ways to make things**
+- CNC milling, then turning, laser cutting, sheet metal and more
+- Design rules and safety checks for each process, and help choosing the right one for a part
+- More printers proven on real hardware, and other kinds of 3D printing
 
 **Then: full assemblies**
-- [ ] Several parts designed together, with fits and clearances checked between them
-- [ ] Screws, nuts, inserts and bearings chosen as part of the design
-- [ ] Assembly steps and a bill of materials
+- Several parts designed together, with fits and clearances checked between them
+- Screws, nuts, inserts and bearings chosen as part of the design
+- Assembly steps and a bill of materials
 
 **Later: products you can ship**
-- [ ] Search suppliers such as McMaster-Carr and Alibaba for the best parts to join it all together
-- [ ] Compare price, stock, lead time and minimum order, and design around what you can buy
-- [ ] Cost per unit at 1, 100 and 10,000, and the best process at each volume
-- [ ] Files and documents a manufacturer can quote from
+- Search suppliers such as McMaster-Carr and Alibaba for the best parts to join it all together
+- Compare price, stock, lead time and minimum order, and design around what you can buy
+- Cost per unit at 1, 100 and 10,000, and the best process at each volume
+- Files and documents a manufacturer can quote from
 
 ## Contributing
 
