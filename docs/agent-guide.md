@@ -28,6 +28,7 @@ Three commands do the work. All print JSON, except `rules`.
 method, no checks, a check that failed, or checks older than the script or the requirements. Print settings come from `requirements.json`, so `--material`, `--strength` and `--fineness` are refused.
 
 The job then shows up in `pixi run fab serve`, with the same 3D view and the same list of what the design rests on.
+Jobs with the same `part_name` are listed as one design with versions, so keep the name when you revise a part.
 Starting a print still needs your word for that job; see the last point of [Sessions](#sessions).
 
 ## fab make: an agent started for you
