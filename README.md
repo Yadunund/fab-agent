@@ -67,6 +67,8 @@ Your agent looks up what it can, asks you the rest, then designs the part and me
 - **See it in 3D:** run `pixi run fab serve` in a second terminal and open http://127.0.0.1:8800. Turn the part, or play the print
   layer by layer, with every line the nozzle will lay down
 - **Change it:** "make the lip 5 mm taller and round the front corners"
+- **Improve a part you already have:** export it as STEP, then "here is `bracket.step`, make the two holes fit M5 and change nothing else".
+  fab-agent compares the result with your part and refuses changes anywhere else
 - **Print it:** approve it on that page, or tell your agent to print it
 
 Set up for Linux x86-64. To use another platform, add it to `platforms` in [`pixi.toml`](pixi.toml) and point

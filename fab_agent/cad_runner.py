@@ -14,17 +14,38 @@ import sys
 import traceback
 from pathlib import Path
 
-MESH_TOLERANCES_MM = (0.01, 0.005, 0.002)
+MESH_TOLERANCES_MM = (0.01, 0.005, 0.002, 0.02)
+
+
+def _joined(mesh, volume: float):
+    """The mesh with corners within a micrometre made one, which closes the seams some CAD files have; None when it stays open
+    or is no longer the part."""
+    mesh.merge_vertices(digits_vertex=3)
+    mesh.update_faces(mesh.nondegenerate_faces())
+    mesh.update_faces(mesh.unique_faces())
+    return mesh if mesh.is_watertight and abs(mesh.volume - volume) < 0.005 * volume else None
 
 
 def export_mesh(part, path: Path) -> bool:
-    """Export the STL; True when it is closed. The mesher can skip tiny faces at one tolerance and not at a finer one."""
+    """Export the STL; True when it is closed. The mesher can skip tiny faces at one tolerance and not at another."""
     import build123d as bd
     import trimesh
+    from fab_agent import existing
     for tolerance in MESH_TOLERANCES_MM:
         bd.export_stl(part, str(path), tolerance=tolerance, angular_tolerance=0.1)
-        if trimesh.load(path).is_watertight:
+        mesh = trimesh.load(path)
+        if mesh.is_watertight:
             return True
+        if isinstance(mesh, trimesh.Trimesh) and (mesh := _joined(mesh, part.volume)):
+            mesh.export(path)
+            return bool(trimesh.load(path).is_watertight)
+    try:
+        corners, faces = existing._triangles(part)
+    except existing.Unusable:
+        return False
+    if mesh := _joined(trimesh.Trimesh([(c.X, c.Y, c.Z) for c in corners], faces), part.volume):
+        mesh.export(path)
+        return bool(trimesh.load(path).is_watertight)
     return False
 
 
@@ -50,6 +71,9 @@ def run(script: Path, out_dir: Path, build_volume: tuple[float, float, float], n
     intent_failures = check_intent(part, namespace.get("intent"))
     report = augura.analyze(part, build_volume=build_volume, nozzle=nozzle_mm, min_perimeters=2)
     findings = report.to_dict()["findings"]
+    from fab_agent import existing
+    changes = (existing.compare(part, script.parent, namespace.get("placement"), namespace.get("changes"))
+               if any((script.parent / n).exists() for n in (existing.ORIGINAL, existing.SEAL)) else None)
     return {
         "ok": True,
         "valid": bool(part.is_valid),
@@ -59,6 +83,7 @@ def run(script: Path, out_dir: Path, build_volume: tuple[float, float, float], n
         "bbox_size_mm": [round(bb.size.X, 3), round(bb.size.Y, 3), round(bb.size.Z, 3)],
         "volume_mm3": round(part.volume, 2),
         "intent_failures": intent_failures,
+        **({"changes": changes} if changes else {}),
         "tool_paths": len((namespace.get("intent") or {}).get("tool_access", {})),
         "printability_errors": [f for f in findings if f["severity"] == "error"],
         "printability_warnings": [f for f in findings if f["severity"] == "warning"][:10],

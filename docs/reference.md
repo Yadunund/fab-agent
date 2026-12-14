@@ -9,6 +9,7 @@
 | `pixi run fab serve [--printer NAME] [--port 8800] [--view-only]` | opens the review page. `--view-only` shows jobs in 3D and what the design rests on, never contacts a printer and cannot approve |
 | `pixi run fab approve JOB [--printer NAME]` | reviews and approves a job in the terminal. `--chat "WORDS"` is for an agent passing on your approval |
 | `pixi run fab rules [--printer NAME]` | prints the rules, fits, allowed settings and JSON schemas for designing a part yourself or with your own agent |
+| `pixi run fab import FILE.step [--name NAME] [--solid N] [--printer NAME]` | starts a design from a part you already have: makes its folder and reports size, holes, flat faces, symmetry and print problems. Reads `.step`, `.stp` and `.brep`; `--solid` picks one of several parts in a file |
 | `pixi run fab check FOLDER [--printer NAME]` | runs the folder's `part.py` and prints `accepted` and `problems` as JSON; writes `part.step` and `part.stl` into the folder |
 | `pixi run fab prepare PART.stl [--material PLA] [--printer NAME]` | slices and checks a model you already have |
 | `pixi run fab prepare FOLDER [--printer NAME]` | the same for a design folder (`requirements.json`, `part.py`, `checks.json`): runs the script again, refuses with every reason unless the design is complete and every check passed, and otherwise adds the job. Print settings come from `requirements.json` |
@@ -26,6 +27,7 @@ for one machine and is refused by any other; see [Use your printer](add-a-printe
 
 | Check | Rule |
 |---|---|
+| Your own part | a design started with `fab import` is compared with the original; a difference of more than 0.02 mm outside the areas it says it changes is refused, and so is an area that reaches over 3 mm past its change |
 | Printer and material | G-code header names the machine and the material asked for |
 | Temperatures | nozzle and bed setpoints are present, and all within the material's limits (below) |
 | Build volume | every extrusion of the part, arcs included, inside the machine's build volume (A1: 256 × 256 × 256 mm) |

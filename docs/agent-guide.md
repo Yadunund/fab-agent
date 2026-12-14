@@ -32,6 +32,13 @@ The job then shows up in `pixi run fab serve`, with the same 3D view and the sam
 Jobs with the same `part_name` are listed as one design with versions, so keep the name when you revise a part.
 Starting a print still needs your word for that job; see the last point of [Sessions](#sessions).
 
+### Improve a part you already have
+
+Export it as STEP and tell your agent what to change. `pixi run fab import PART.step` makes the folder and reports what is in the
+file. `part.py` then works on your exact part, and `fab check` refuses any difference outside the areas the agent named.
+
+STL and 3MF files hold only triangles and cannot be used for this. Fusion, SolidWorks, Onshape and FreeCAD all export STEP.
+
 ## fab make: an agent started for you
 
 For scripts and other programs, `fab make` and `fab answer` start a coding agent in the background to write the CAD.

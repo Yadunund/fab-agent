@@ -1,6 +1,6 @@
 ---
 name: design-part
-description: Design, change or print a 3D-printed part with fab-agent. Use whenever a person asks for a part, bracket, mount, clip, enclosure, adapter or anything to print, asks to change a part made earlier, or asks to print one. Gets the rules, settles the requirements, writes and checks the build123d script, records honest measurements, makes a sliced job, shows it, and prints only on the person's word.
+description: Design, change or print a 3D-printed part with fab-agent. Use whenever a person asks for a part, bracket, mount, clip, enclosure, adapter or anything to print, asks to change a part made earlier, wants a part they already have (a STEP file) changed or improved, or asks to print one. Gets the rules, settles the requirements, writes and checks the build123d script, records honest measurements, makes a sliced job, shows it, and prints only on the person's word.
 ---
 
 # Design a part
@@ -38,9 +38,24 @@ codes. If there are several, ask which one. A job is for one printer: to move a 
 Look up the published specs of every real product the part holds or mates with. Settle what is still open with the person
 in one message. For a change, find the earlier folder in `out/designs/`, read it, and keep what the request does not change.
 
+**Starting from the person's own part:** run `pixi run fab import FILE [--name NAME] [--printer NAME]` before step 3. It needs a STEP
+file; for anything else, ask them to export one. Tell them what it found, then settle four things:
+
+- whether it can be printed at all. `as_it_lies` is about the part as it lay in the file; turning it with `placement` may be enough.
+- what to change. If they ask for ideas, offer a few from the report: thin walls, overhangs, little grip on the bed, holes that fit no screw.
+- which surfaces must stay exactly as they are, because something fits there.
+- what the holes are for. `maybe_for` is a guess from the diameter, never a fact. `check_units` true means the size looks wrong:
+  ask for one known dimension.
+
+What the person already answered in the request needs no question. `fab import` refuses a name that is in use, so save its output.
+To look closer at the original, run a script of your own with `pixi run -e cad python`.
+
+The rules say how to write `part.py` for it. In step 7, tell them which areas changed, how, and that the rest was
+measured to be the same.
+
 ## 3. Write requirements.json
 
-Make `out/designs/NAME/` (`out/` is not tracked by git) and write `requirements.json` as the schema says. `questions` is
+Make `out/designs/NAME/` (`out/` is not tracked by git), unless `fab import` made it, and write `requirements.json` as the schema says. `questions` is
 empty once the person has answered.
 
 ## 4. Write part.py and check it

@@ -132,9 +132,10 @@ def test_a_part_without_intent_is_not_accepted(tmp_path):
     assert out["ok"] and out["intent_failures"] and "no design intent" in out["intent_failures"][0]
 
 
-def test_an_open_mesh_is_retried_finer_then_refused(tmp_path, monkeypatch):
+def test_an_open_mesh_is_retried_then_rescued_or_refused(tmp_path, monkeypatch):
     import build123d as bd
-    from fab_agent import cad_runner
+    import trimesh
+    from fab_agent import cad_runner, existing
     part, tried, export = bd.Box(5, 5, 5), [], bd.export_stl
 
     def flaky(p, path, tolerance, **kw):
@@ -144,7 +145,13 @@ def test_an_open_mesh_is_retried_finer_then_refused(tmp_path, monkeypatch):
     monkeypatch.setattr(bd, "export_stl", flaky)
     closes_at = 0.005
     assert cad_runner.export_mesh(part, tmp_path / "p.stl") and tried == [0.01, 0.005]
-    closes_at = 0
+    closes_at = 0                               # never: the part is then meshed without the exporter
+    assert cad_runner.export_mesh(part, tmp_path / "p.stl")
+    assert trimesh.load(tmp_path / "p.stl").volume == pytest.approx(125)
+
+    def gives_up(solid):
+        raise existing.Unusable("no mesh")
+    monkeypatch.setattr(existing, "_triangles", gives_up)
     assert not cad_runner.export_mesh(part, tmp_path / "p.stl")
 
 

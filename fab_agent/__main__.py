@@ -60,6 +60,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--printer", default=printers.MOCK)
     ru = sub.add_parser("rules")
     ru.add_argument("--printer", default=printers.MOCK)
+    im = sub.add_parser("import")
+    im.add_argument("file", type=Path)
+    im.add_argument("--name")
+    im.add_argument("--solid", type=int)
+    im.add_argument("--printer", default=printers.MOCK)
     ck = sub.add_parser("check")
     ck.add_argument("folder", type=Path)
     ck.add_argument("--printer", default=printers.MOCK)
@@ -107,6 +112,15 @@ def main(argv: list[str] | None = None) -> int:
         elif out["status"] == "ready":
             log(f"review it with: pixi run fab serve, or: pixi run fab approve {out['sha256'][:12]}")
         return 0 if out["status"] in ("questions", "ready") else 1
+
+    if a.cmd == "import":
+        from fab_agent import existing
+        try:
+            print(json.dumps(existing.start(a.file, a.name, printers.machine(a.printer), a.solid), indent=2))
+        except (RuntimeError, ValueError, OSError) as err:
+            print(f"error: {err}")
+            return 1
+        return 0
 
     if a.cmd in ("rules", "check") or a.cmd == "prepare" and a.part.is_dir():
         from fab_agent import design, folder

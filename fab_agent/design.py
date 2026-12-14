@@ -16,6 +16,7 @@ import sys
 import textwrap
 from pathlib import Path
 
+from fab_agent import existing
 from fab_agent.agent import ask as ask_agent
 from fab_agent.fitcases import all_cases
 from fab_agent.printers.base import Machine
@@ -239,6 +240,7 @@ def part_problems(out: dict) -> list[str]:
     if not out.get("watertight_mesh"):
         found.append("the mesh is not watertight")
     found += [f"intent: {f}" for f in out.get("intent_failures", [])]
+    found += [f"compared with the original: {p}" for p in (out.get("changes") or {}).get("problems", [])]
     found += [f"printability error, {f.get('kind')}: {f.get('message')}" for f in out.get("printability_errors", [])]
     return found
 
@@ -249,7 +251,7 @@ def unfastened(requirements: dict, tool_paths: int) -> bool:
 
 
 def warning_lines(out: dict) -> list[str]:
-    return [f"{w['kind']}: {w['message']}" for w in out.get("printability_warnings", [])]
+    return [f"{w['kind']}: {w['message']}" for w in out.get("printability_warnings", [])] + existing.warnings(out.get("changes"))
 
 
 def failed_checks(checks: list[dict]) -> list[str]:
@@ -329,6 +331,24 @@ Schema:
 ## The part: `part.py`
 
 {MODEL_RULES}
+
+### When the design starts from a part the person already has
+
+`pixi run fab import FILE` made the folder: their part is `original.step`, and `part.py` opens it. Never edit `original.step`.
+
+- `placement` turns and moves the original onto the bed. It is a build123d location: `Pos(...) * Rot(...)`.
+- `changes` names each area that is meant to change and gives a solid a little larger than the change. Every run compares the part
+  with the original and refuses a difference outside these areas, or an area where nothing changed. Make each area contain the whole
+  change, its overlap with the original included, with about 0.5 mm to spare on every side. One that covers the original more than 3 mm past the change is refused: what lies in it is
+  not checked to have stayed the same. `share_of_surface` says how much of the original that is.
+- Small change: add solids to `original` and cut solids from it. Let them overlap it by a little instead of only touching it.
+  To resize a hole, fill it with a cylinder and cut the new one.
+- Big change, such as another size with the same holes: first rebuild the part from its dimensions with `changes = {{}}` until the
+  comparison finds no difference. Then change the dimensions and declare the areas.
+- `changes` in the output lists the areas and by how much the volume changed. Work out the volume you expect and compare.
+  Differences up to 0.02 mm are not seen.
+- What must stay as it is goes into `checks.json` as a check of its own, with the comparison as its measurement. The rules on
+  chamfers, walls and overhangs are for what you add; leave the person's own shape alone unless they ask, and tell them about it.
 
 ## The checks: `checks.json`
 

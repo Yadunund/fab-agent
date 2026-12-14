@@ -300,6 +300,22 @@ def toolpath_block(job: Job) -> str:
             '<script type="module" src="/gcode_view.js"></script>')
 
 
+def changed_block(job: Job) -> str:
+    """What a design that started from the person's own part added and removed; every name is untrusted text."""
+    try:
+        changes = json.loads((job.path.parent / "design.json").read_text()).get("changes")
+        if not changes:
+            return ""
+        mm = lambda p: " &times; ".join(f"{b - a:.1f}" for a, b in zip(p["from"], p["to"]))
+        rows = [f'<tr><td>{html.escape(str(a["name"]))}</td><td class="n mono">{mm(a)} mm</td></tr>' for a in changes["areas"]]
+        net = changes["volume_change_mm3"] / 1000
+        total = f'{"More" if net > 0 else "Less"} material: {abs(net):.2f} cm&sup3;'
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return ""
+    return (f'<div class="block rests"><h2>What changed from the original</h2><p>{total}. Everywhere else the part was measured to be the same as the original, to within 0.02 mm.</p>'
+            f'<table>{"".join(rows) or "<tr><td>Nothing: the same part.</td></tr>"}</table></div>')
+
+
 def rests_on(job) -> str:
     """The requirements' summary and specs as a block; every value is untrusted text."""
     req = job.path.parent / "requirements.json"
@@ -417,7 +433,7 @@ def create_app(jobs_dir: Path, printer: Printer | None, approver: str = "person"
         body = (title_block(name, f"job {j.sha256[:12]}") + version_bar(*designs.of(j.sha256), j) + action +
                 f'<div class="grid"><div class="block">{view}</div>'
                 f'<div><div class="block"><table>{checks}</table></div><div class="block"><table>{info}</table></div></div></div>'
-                + toolpath_block(j) + rests_on(j) + '<p><a href="/">All designs</a></p>')
+                + changed_block(j) + toolpath_block(j) + rests_on(j) + '<p><a href="/">All designs</a></p>')
         return page(display_name(j), body)
 
     @app.get("/job/{sha}/preview.png")

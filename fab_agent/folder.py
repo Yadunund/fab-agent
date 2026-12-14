@@ -96,7 +96,7 @@ def prepare(folder: Path, machine: Machine, jobs_dir: Path, printer: str, log=pr
     problems += more
     if problems:
         return {"status": "refused", "problems": problems}
-    finish = {**finish, "warnings": design.warning_lines(out)}
+    finish = {**finish, "warnings": design.warning_lines(out), **({"changes": out["changes"]} if "changes" in out else {})}
     with tempfile.TemporaryDirectory() as tmp:
         try:
             result = pipeline.store_job(requirements, finish, Path(out["stl"]), Path(out["step"]), Path(tmp),
