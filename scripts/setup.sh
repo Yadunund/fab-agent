@@ -27,13 +27,16 @@ for maker in $MAKERS; do
     git -C external/orca-profiles sparse-checkout add "resources/profiles/$maker"
 done
 
-clone_patched() {  # repo dir patch
-  if [ ! -d "external/$2" ]; then
-    git clone -q --depth 1 "https://www.github.com/$1.git" "external/$2"
-    git -C "external/$2" apply "$ROOT/sim/patches/$3"
-  fi
-}
-clone_patched sksat/bambu-rs bambu-rs bambu-rs-ftp-binary-mode.patch
+# The client controls a real printer, so it is one fixed commit. To move to another, run the tests and one small print with it.
+BAMBU_RS_COMMIT=14fbc66fb8984d78fcd4e168ffe367efa41340c0
+if [ ! -d external/bambu-rs ]; then
+  rm -rf external/bambu-rs.part                         # renamed when complete, so an interrupted download starts again
+  git init -q external/bambu-rs.part
+  git -C external/bambu-rs.part fetch -q --depth 1 https://github.com/sksat/bambu-rs.git "$BAMBU_RS_COMMIT"
+  git -C external/bambu-rs.part -c advice.detachedHead=false checkout -q FETCH_HEAD
+  git -C external/bambu-rs.part apply "$ROOT/sim/patches/bambu-rs-ftp-binary-mode.patch"
+  mv external/bambu-rs.part external/bambu-rs
+fi
 
 if [ ! -x .tools/cargo-target/release/bambu ]; then
   echo "== bambu-rs"
