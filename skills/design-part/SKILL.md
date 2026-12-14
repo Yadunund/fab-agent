@@ -78,7 +78,9 @@ again to read it. Do not pass `--material`, `--strength` or `--fineness`.
 ## 7. Show the person
 
 Tell them, in a few lines: the overall dimensions, print time, filament, the fasteners and how many kinds, the `warnings`,
-every assumed value, and how the part goes together. `pixi run fab serve` shows it in 3D at http://127.0.0.1:8800.
+every assumed value, and how the part goes together. `pixi run fab serve --printer NAME` shows
+it in 3D at http://127.0.0.1:8800, with a button that approves and prints. Leave out `--printer` only when no printer is set up:
+the button then prints on the simulated one. The button is for the person: never press it or post to it yourself.
 
 ## 8. Revise
 

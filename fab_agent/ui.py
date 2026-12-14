@@ -360,7 +360,7 @@ def create_app(jobs_dir: Path, printer: Printer | None, approver: str = "person"
                       f'for {html.escape(approval.printer or "an earlier version")}, {"sent" if approval.used_at else "not sent"} '
                       f'<span class="quiet mono">{html.escape(approval.approved_at)} via {html.escape(approval.via)}</span></div>')
         if view_only:
-            action += '<div class="block quiet">View only: approve in chat or in the terminal</div>'
+            action += '<div class="block quiet">View only: approve in chat or in the terminal, or open the page with <span class="mono">fab serve --printer NAME</span></div>'
         elif rep.get("passed"):
             action += (f'<form class="block" method="post" action="/job/{j.sha256}/approve">'
                       f'<input type="hidden" name="sha256" value="{j.sha256}">'
