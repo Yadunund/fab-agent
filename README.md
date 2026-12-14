@@ -64,7 +64,8 @@ Then ask for a part:
 
 Your agent looks up what it can, asks you the rest, then designs the part and measures it.
 
-- **See it in 3D:** run `pixi run fab serve` in a second terminal and open http://127.0.0.1:8800
+- **See it in 3D:** run `pixi run fab serve` in a second terminal and open http://127.0.0.1:8800. Turn the part, or play the print
+  layer by layer, with every line the nozzle will lay down
 - **Change it:** "make the lip 5 mm taller and round the front corners"
 - **Print it:** approve it on that page, or tell your agent to print it
 

@@ -24,6 +24,7 @@ from xml.etree import ElementTree as ET
 from fastapi import FastAPI, Form, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
+from fab_agent import gcode_view
 from fab_agent.approve import approve_and_send
 from fab_agent.job import Job, JobStore
 from fab_agent.printers import MOCK, Printer, connect
@@ -73,6 +74,20 @@ a{color:var(--accent)}
 .versions .off{color:var(--quiet);opacity:.5}
 .versions a[aria-current]{background:var(--accent-soft);border-color:var(--accent);font-weight:600}
 .versions .about{flex-basis:100%;overflow-wrap:anywhere}
+#toolpath h2{margin:0 0 4px;font:600 20px var(--font-display)}#toolpath p{margin:0 0 12px}
+.paths{position:relative;height:min(62vh,600px,100vw);min-height:320px;border:1px solid var(--line);border-radius:var(--radius);overflow:hidden}
+.paths canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}.paths canvas:active{cursor:grabbing}
+.paths canvas:focus-visible{outline:3px solid var(--accent);outline-offset:-3px}
+.paths .note{position:absolute;inset:0;background:var(--surface);display:grid;place-items:center;padding:16px;text-align:center}.paths .note[hidden]{display:none}
+#toolpath:not(.ready) .controls{display:none}
+.controls{display:grid;gap:12px;margin-top:12px}.controls .row{display:flex;flex-wrap:wrap;gap:8px}
+.controls button,.controls select{width:auto;min-height:44px;padding:0 16px;font:600 15px var(--font-body);background:var(--surface);color:var(--ink);
+ border:1px solid var(--line);border-radius:var(--radius)}
+.controls .play{min-width:88px;border-color:var(--ink)}
+.controls :is(button,select,input):focus-visible{outline:3px solid var(--accent);outline-offset:1px}
+.slide{display:grid;gap:2px}.slide span{font-variant-numeric:tabular-nums}.slide input{width:100%;height:32px;margin:0;accent-color:var(--accent)}
+.kinds{display:flex;flex-wrap:wrap;gap:0 16px}.kinds label{display:inline-flex;align-items:center;gap:6px;min-height:36px;font-size:14px}
+.kinds input{width:18px;height:18px;margin:0;accent-color:var(--ink)}.kinds i{width:14px;height:14px;border-radius:3px}
 """
 
 MODEL_VIEWER = ("https://cdn.jsdelivr.net/npm/@google/model-viewer@4.4.0/dist/model-viewer.min.js",
@@ -268,6 +283,23 @@ def build_glb(job_dir: Path, job_file: Path) -> Path | None:
     return out
 
 
+def toolpath_block(job: Job) -> str:
+    """The sliced file as it will be printed, drawn by gcode_view.js once the block is in sight."""
+    return (f'<div class="block" id="toolpath" data-src="/job/{job.sha256}/toolpath"><h2>How it prints</h2>'
+            '<p class="quiet">Every line in the print file, at its real width. Drag to turn, scroll or pinch to zoom, shift-drag or two fingers to move.</p>'
+            '<div class="paths"><canvas tabindex="0" role="img" aria-label="The printed lines in 3D; arrow keys turn it, plus and minus zoom"></canvas>'
+            '<div class="note quiet">Reading the print file&hellip;</div></div>'
+            '<div class="controls"><div class="row"><button class="play" type="button">Play</button>'
+            '<select name="speed" aria-label="Length of the whole animation"><option value="15">in 15 s</option>'
+            '<option value="45" selected>in 45 s</option><option value="180">in 3 min</option></select>'
+            '<button type="button" data-look="-0.6 0.6">Reset</button><button type="button" data-look="0 1.5708">Top</button>'
+            '<button type="button" data-look="0 0.02">Front</button></div>'
+            '<label class="slide"><span class="layer"></span><input type="range" name="layer" min="1" value="1"></label>'
+            '<label class="slide"><span class="line"></span><input type="range" name="line" min="0" value="0"></label>'
+            '<div class="kinds" role="group" aria-label="Kinds of lines, with their share of the plastic"></div></div></div>'
+            '<script type="module" src="/gcode_view.js"></script>')
+
+
 def rests_on(job) -> str:
     """The requirements' summary and specs as a block; every value is untrusted text."""
     req = job.path.parent / "requirements.json"
@@ -385,7 +417,7 @@ def create_app(jobs_dir: Path, printer: Printer | None, approver: str = "person"
         body = (title_block(name, f"job {j.sha256[:12]}") + version_bar(*designs.of(j.sha256), j) + action +
                 f'<div class="grid"><div class="block">{view}</div>'
                 f'<div><div class="block"><table>{checks}</table></div><div class="block"><table>{info}</table></div></div></div>'
-                + rests_on(j) + '<p><a href="/">All designs</a></p>')
+                + toolpath_block(j) + rests_on(j) + '<p><a href="/">All designs</a></p>')
         return page(display_name(j), body)
 
     @app.get("/job/{sha}/preview.png")
@@ -394,6 +426,23 @@ def create_app(jobs_dir: Path, printer: Printer | None, approver: str = "person"
         if png is None:
             raise HTTPException(404)
         return Response(png, media_type="image/png")
+
+    @app.get("/gcode_view.js")
+    def viewer_script():
+        return Response((Path(__file__).parent / "gcode_view.js").read_text(), media_type="text/javascript",
+                        headers={"Cache-Control": "no-cache"})
+
+    @app.get("/job/{sha}/toolpath")
+    def paths(sha: str):
+        try:
+            j = store.get(sha)
+        except KeyError:
+            raise HTTPException(404)
+        data = gcode_view.build(j)
+        if data is None:
+            raise HTTPException(404)
+        return Response(data, media_type="application/octet-stream",
+                        headers={"Content-Encoding": "gzip", "Cache-Control": "private, no-cache"})
 
     @app.get("/job/{sha}/model.glb")
     def model(sha: str):

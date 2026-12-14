@@ -30,7 +30,7 @@ for one machine and is refused by any other; see [Use your printer](add-a-printe
 | Temperatures | nozzle and bed setpoints are present, and all within the material's limits (below) |
 | Build volume | every extrusion of the part, arcs included, inside the machine's build volume (A1: 256 × 256 × 256 mm) |
 | Travel | every move inside the machine's travel range, start and end sequences included |
-| Grip on the bed | a part with under 15 mm² on the bed for each mm of height, or with a small separate foot, gets a 5 mm brim; a missing brim is refused |
+| Grip on the bed | a part with under 15 mm² on the bed for each mm of height, or with a small separate foot, gets a 5 mm brim; a missing brim is refused. Every other part is printed without one |
 | Everything is printed | every outline of the part has a printed line beside it, up to its full height, so nothing too thin vanishes |
 | Bridges | lines printed over air: warning over 12 mm, refused over 30 mm |
 | Slender pieces | free-standing posts and blades: warning when taller than 10 times their thickness, refused over 20. Long walls are only warned about |

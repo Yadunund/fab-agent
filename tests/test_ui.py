@@ -85,7 +85,7 @@ def test_view_only_cannot_approve_and_shows_no_button(job):
     store, j = job
     client = TestClient(create_app(store.root, None, view_only=True))
     page = client.get(f"/job/{j.sha256}").text
-    assert "Approve and print" not in page and "<button" not in page
+    assert "Approve and print" not in page and 'class="approve"' not in page and "<form" not in page
     assert "View only: approve in chat or in the terminal" in page and "view only" in page
     assert client.post(f"/job/{j.sha256}/approve", data={"sha256": j.sha256}).status_code == 403
     assert client.get("/api/status").json() == {"state": "view only"}

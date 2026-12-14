@@ -108,12 +108,31 @@ def slender(mesh: trimesh.Trimesh) -> tuple[float, str, bool] | None:
     return worst
 
 
-def toolpath(job: Job):
-    """The part's printed lines as (z, feature, x0, y0, x1, y1), arcs as their chords' pieces."""
+@dataclass
+class Move:
+    """One G-code move over the bed after the part was begun. An arc has the corners of its chords."""
+    z: float
+    feature: str
+    points: list[tuple[float, float]]
+    prints: bool            # False when the nozzle only travels or wipes
+    width: float            # of the printed line, and its height, as the slicer gives them; 0 when it does not
+    height: float
+
+
+def moves(job: Job, arc_error_mm: float | None = None):
+    """Every `Move` in print order. Arcs are cut every 0.3 mm, or as coarsely as `arc_error_mm` allows."""
+    from fab_agent.gcode_check import _arc_points
     feature, at, absolute_e, e = "", {"X": 0.0, "Y": 0.0, "Z": 0.0}, False, 0.0
+    width = height = 0.0
     for raw in job.gcode().splitlines():
-        if raw.startswith(("; FEATURE:", ";TYPE:")):
-            feature = raw.split(":", 1)[1].strip()
+        if raw.startswith(";"):
+            if raw.startswith(("; FEATURE:", ";TYPE:")):
+                feature = raw.split(":", 1)[1].strip()
+            elif m := re.match(rf";\s*(LINE_WIDTH|WIDTH|LAYER_HEIGHT|HEIGHT):\s*{NUMBER}", raw):
+                if "WIDTH" in m[1]:
+                    width = float(m[2])
+                else:
+                    height = float(m[2])
             continue
         line = raw.split(";", 1)[0].strip()
         if line in ("M82", "M83"):
@@ -129,14 +148,22 @@ def toolpath(job: Job):
         at |= {k: p[k] for k in "XYZ" if k in p}
         pushed = p.get("E", e if absolute_e else 0.0) - (e if absolute_e else 0.0)
         e = p.get("E", e) if absolute_e else e
-        if pushed <= 0 or feature in ("", "Custom") or (m[1] in "01" and (x, y) == (at["X"], at["Y"])):
+        if feature in ("", "Custom") or (m[1] in "01" and (x, y) == (at["X"], at["Y"])):
             continue
         points = [(x, y), (at["X"], at["Y"])]
         if m[1] in "23":
-            from fab_agent.gcode_check import _arc_points
-            points = [(x, y), *_arc_points(x, y, at["X"], at["Y"], p.get("I", 0.0), p.get("J", 0.0), m[1] == "2", 0.3)]
-        for (x0, y0), (x1, y1) in zip(points, points[1:]):
-            yield at["Z"], feature, x0, y0, x1, y1
+            i, j = p.get("I", 0.0), p.get("J", 0.0)
+            step = max(0.3, math.sqrt(8 * math.hypot(i, j) * arc_error_mm)) if arc_error_mm else 0.3
+            points = [(x, y), *_arc_points(x, y, at["X"], at["Y"], i, j, m[1] == "2", step)]
+        yield Move(at["Z"], feature, points, pushed > 0, width, height)
+
+
+def toolpath(job: Job):
+    """The part's printed lines as (z, feature, x0, y0, x1, y1), arcs as their chords' pieces."""
+    for m in moves(job):
+        if m.prints:
+            for (x0, y0), (x1, y1) in zip(m.points, m.points[1:]):
+                yield m.z, m.feature, x0, y0, x1, y1
 
 
 def print_problems(mesh: trimesh.Trimesh, job: Job, nozzle_mm: float, offset: tuple[float, float] = (0.0, 0.0)) -> tuple[list[str], list[str]]:

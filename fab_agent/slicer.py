@@ -25,6 +25,7 @@ STRENGTH = {"light": ["--wall-loops", "2", "--sparse-infill-density", "10%"],
 
 BRIM_NOTE = "brim: the print has a thin flat border on the bed to hold it down; peel or trim it off afterwards"
 BRIM = ["--brim-type", "outer_only", "--brim-width", "5"]
+NO_BRIM = ["--brim-type", "no_brim"]        # the profiles leave it to the slicer, which adds one to long, flat parts too
 
 
 class SliceError(RuntimeError):
@@ -77,18 +78,19 @@ def slice_part(stl: Path, out_dir: Path, machine: Machine, prefs: PrintPreferenc
            "--curr-bed-type", machine.materials[prefs.material].plate,
            "--load-settings", f"{machine.profile};{machine.processes[prefs.fineness]}",
            "--load-filaments", str(machine.materials[prefs.material].profile),
-           *STRENGTH[prefs.strength], *machine.slicer_args, *(BRIM if brim else []), *(extra or []),
+           *STRENGTH[prefs.strength], *machine.slicer_args, *(BRIM if brim else NO_BRIM), *(extra or []),
            "--outputdir", str(out_dir), "--export-3mf", job.name, str(placed)]
     run = subprocess.run(cmd, cwd=out_dir, capture_output=True, text=True, timeout=timeout_s)
     (out_dir / "slice.log").write_text(run.stdout + run.stderr)
     if run.returncode != 0 or not job.exists():
         said = _reasons(out_dir / "result.json") or [l.strip() for l in (run.stdout + run.stderr).splitlines() if "error" in l.lower()]
         raise SliceError(f"the slicer refused this part on {machine.name}: {' | '.join(said[:3]) or f'exit {run.returncode}'}")
-    if brim and not Job.load(job).has_brim():
+    has_brim = Job.load(job).has_brim()
+    if brim and not has_brim:
         raise SliceError("this part stands on too little of the bed to hold without a brim, and the slicer added none; stand it on a wider face")
     refuse, warn = shape.print_problems(mesh, Job.load(job), machine.nozzle_mm, machine.nozzle_offset)
     if refuse:
         raise SliceError("; ".join(refuse))
     if notes is not None:
-        notes += ([BRIM_NOTE] if brim else []) + warn
+        notes += ([BRIM_NOTE] if has_brim else []) + warn
     return job

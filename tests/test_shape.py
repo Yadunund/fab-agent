@@ -139,3 +139,8 @@ def test_the_toolpath_covers_the_part(tmp_path):
     assert lines[:, 4].max() == pytest.approx(10, abs=0.05)
     assert np.ptp(lines[:, [0, 2]]) == pytest.approx(30, abs=0.6) and np.ptp(lines[:, [1, 3]]) == pytest.approx(20, abs=0.6)
     assert not re.search("brim", " ".join({f for _, f, *_ in shape.toolpath(job)}), re.I)
+
+
+def test_a_long_flat_part_gets_no_brim_of_the_slicers_own(tmp_path):
+    notes = []
+    assert not sliced(box((200, 60, 12)), tmp_path, notes).has_brim() and notes == []
