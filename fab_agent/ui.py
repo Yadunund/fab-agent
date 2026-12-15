@@ -15,6 +15,7 @@ import json
 import os
 import re
 import tempfile
+import threading
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime
@@ -68,6 +69,13 @@ a{color:var(--accent)}
 .rests h2{margin:0 0 8px;font:600 20px var(--font-display)}
 @media(min-width:700px){.specs,.specs tbody{display:block}.specs tr{display:grid;grid-template-columns:2fr 3fr 2fr;gap:12px}}
 .rests p{margin:0 0 12px}
+.diff .row{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 8px}
+.diff .row button{width:auto;min-width:88px;min-height:44px;padding:0 16px;font:600 15px var(--font-body);background:var(--surface);color:var(--ink);
+ border:1px solid var(--line);border-radius:var(--radius)}
+.diff .row button[aria-pressed=true]{background:var(--accent-soft);border-color:var(--accent)}
+.diff .row button:focus-visible{outline:3px solid var(--accent);outline-offset:1px}
+.diff model-viewer{display:block;width:100%;aspect-ratio:4/3;max-height:70vh;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);--poster-color:transparent}
+.diff .legend{display:flex;align-items:center;gap:8px;margin:8px 0 12px}.diff .legend i{flex:none;width:14px;height:14px;border-radius:3px;background:var(--accent)}
 .versions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .versions a,.versions .off{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;padding:0 12px;
  border:1px solid var(--line);border-radius:var(--radius);text-decoration:none}
@@ -92,7 +100,11 @@ a{color:var(--accent)}
 
 MODEL_VIEWER = ("https://cdn.jsdelivr.net/npm/@google/model-viewer@4.4.0/dist/model-viewer.min.js",
                 "sha384-wjsPzEO+lXOf7d9csIDfAQpPt2OKuUU3m0K9qsdKIuzX4N8czSF6hdh23eAbZa3p")
-ACCENT = (0xC4, 0x42, 0x0F, 255)
+ACCENT = (0xC4, 0x42, 0x0F, 255)        # DESIGN.md's light `accent`
+SHA256 = re.compile(r"[0-9a-f]{64}")
+NEUTRAL = (0x8D, 0x91, 0x98, 255)       # surfaces that are the same in the original and the new part
+EXACT_MAX = 2000                        # measurements on the true surface per part, about three seconds
+GHOST = 80                              # alpha of the original shown over the new part
 
 
 def page(title: str, body: str) -> HTMLResponse:
@@ -257,11 +269,164 @@ def _mesh_from_3mf(path: Path):
     return trimesh.util.concatenate(parts)
 
 
+def _to_gltf(mesh):
+    """Millimetres, z-up to metres, y-up."""
+    import numpy as np
+    mesh.apply_scale(0.001)
+    mesh.apply_transform(np.array([[1, 0, 0, 0], [0, 0, 1, 0], [0, -1, 0, 0], [0, 0, 0, 1]], dtype=float))
+    return mesh
+
+
+def _material(name: str, colour: tuple, ghost: bool = False):
+    import trimesh
+    rgba = (*colour[:3], GHOST if ghost else 255)
+    return trimesh.visual.material.PBRMaterial(baseColorFactor=rgba, metallicFactor=0.0, roughnessFactor=0.55, name=name,
+                                                alphaMode="BLEND" if ghost else "OPAQUE", doubleSided=ghost)
+
+
+def _differing(solid, own, other) -> tuple:
+    """The solid's triangles (corners, faces) and, per triangle, whether its surface lies more than `SAME_MM` from `other`'s.
+
+    `own` and `other` are the `existing.Surface` of the solid and of the part it is compared with. Distances to triangles are a
+    little off on curved faces, so a triangle that is only slightly off (up to 5 * `SAME_MM`) is measured again on the true
+    surface, as `existing.compare` does. At most `EXACT_MAX` such measurements are made: when there are more such triangles, the
+    most distant one in each cell of a grid stands for the others in its cell, and the grid is coarsened until it fits, so on
+    such parts a difference under 5 * `SAME_MM` is coloured by cell, not by triangle."""
+    import numpy as np
+    import trimesh
+    from fab_agent import existing
+    corners, faces = existing._triangles(solid)
+    corners = np.array([(c.X, c.Y, c.Z) for c in corners])
+    edge = max(1.0, float(np.ptp(corners, axis=0).max()) / 60)
+    corners, faces = trimesh.remesh.subdivide_to_size(corners, np.array(faces), edge, max_iter=20)
+    tri = corners[faces]
+    middles = tri.mean(axis=1)
+    off = np.maximum(other.distance(middles), other.distance(tri.reshape(-1, 3)).reshape(-1, 3).max(axis=1))
+    differs = off > 5 * existing.SAME_MM
+    near = np.flatnonzero((off > existing.SAME_MM) & ~differs)
+    cell = edge
+    cells = np.arange(len(near))
+    while len(np.unique(cells)) > EXACT_MAX:
+        cell *= 2
+        cells = np.unique(np.floor(middles[near] / cell).astype(int), axis=0, return_inverse=True)[1].reshape(-1)
+    order = np.argsort(cells, kind="stable")
+    for members in np.split(near[order], np.flatnonzero(np.diff(cells[order])) + 1):
+        if not len(members):
+            continue
+        stand_in = members[np.argmax(off[members])]
+        if existing._differs(middles[stand_in], own, other) > existing.SAME_MM:
+            differs[members] = True
+    return corners, faces, differs
+
+
+def _shaded(corners, faces, keep, name: str, colour: tuple, ghost: bool = False):
+    """The kept triangles as one smooth-shaded glTF mesh in `colour`, or None when none are kept."""
+    import numpy as np
+    import trimesh
+    if not keep.any():
+        return None
+    mesh = trimesh.Trimesh(corners, faces[keep], process=False)
+    mesh.remove_unreferenced_vertices()
+    mesh = trimesh.graph.smooth_shade(_to_gltf(mesh), angle=np.radians(35))
+    mesh.visual = trimesh.visual.TextureVisuals(material=_material(name, colour, ghost))
+    return mesh
+
+
+def _write(job_dir: Path, name: str, meshes: dict) -> None:
+    import trimesh
+    scene = trimesh.Scene()
+    for key, mesh in meshes.items():
+        if mesh is not None:
+            scene.add_geometry(mesh, geom_name=key, node_name=key)
+    _replace(job_dir, name, scene.export(file_type="glb"))
+
+
+def _replace(job_dir: Path, name: str, data: bytes) -> None:
+    """Writes `job_dir/name` whole or not at all; no temporary file is left behind."""
+    with tempfile.NamedTemporaryFile(dir=job_dir, suffix=".tmp", delete=False) as f:
+        tmp = Path(f.name)
+    try:
+        tmp.write_bytes(data)
+        tmp.replace(job_dir / name)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+_LOCKS: dict[Path, threading.Lock] = {}
+_LOCKS_GUARD = threading.Lock()
+
+
+def job_lock(job_dir: Path) -> threading.Lock:
+    """The lock that makes one request at a time build a job's cached files."""
+    with _LOCKS_GUARD:
+        return _LOCKS.setdefault(job_dir, threading.Lock())
+
+
+DIFFS = {"before": "before.glb", "after": "after.glb", "both": "both.glb"}
+
+
+def has_comparison(job_dir: Path) -> bool:
+    """Whether the job holds the original as laid on the bed and the new part, which the comparison is drawn from."""
+    from fab_agent import existing
+    return (job_dir / existing.PLACED).is_file() and (job_dir / "part.step").is_file()
+
+
+def build_diff_glb(job_dir: Path, which: str) -> Path | None:
+    """The original (`before`), the new part (`after`), or both with the original as a ghost, as binary glTF cached in the job.
+
+    Surfaces more than `SAME_MM` from the other part are `ACCENT`, the rest `NEUTRAL`. Built by the first request for it. None
+    when the job has no original laid on the bed, or either part cannot be read or measured; a part that cannot be read or
+    measured is remembered in `<which>.failed`, so that it is not tried again."""
+    from fab_agent import existing
+    out, failed = job_dir / DIFFS[which], job_dir / f"{which}.failed"
+    if out.exists():
+        return out
+    if failed.exists() or not has_comparison(job_dir):
+        return None
+    with job_lock(job_dir):
+        if out.exists():
+            return out
+        if failed.exists():
+            return None
+        try:
+            old, new = existing.read(job_dir / existing.PLACED), existing.read(job_dir / "part.step")
+            before, after = existing.Surface(old), existing.Surface(new)
+            meshes = {}
+            if which in ("after", "both"):
+                n_corners, n_faces, n_diff = _differing(new, after, before)
+                meshes["same"] = _shaded(n_corners, n_faces, ~n_diff, "same", NEUTRAL)
+                meshes["changed"] = _shaded(n_corners, n_faces, n_diff, "changed", ACCENT)
+            if which in ("before", "both"):
+                o_corners, o_faces, o_diff = _differing(old, before, after)
+                if which == "before":
+                    meshes["same"] = _shaded(o_corners, o_faces, ~o_diff, "same", NEUTRAL)
+                    meshes["changed"] = _shaded(o_corners, o_faces, o_diff, "changed", ACCENT)
+                else:       # the original's unchanged surfaces coincide with the new part's, so only what differs is drawn over it
+                    meshes["removed"] = _shaded(o_corners, o_faces, o_diff, "removed", ACCENT, ghost=True)
+            if all(m is None for m in meshes.values()):
+                raise ValueError("nothing to draw")
+            _write(job_dir, DIFFS[which], meshes)
+            return out
+        except (existing.Unusable, ValueError):     # the same parts fail the same way, so they are not tried again
+            try:
+                _replace(job_dir, failed.name, b"")
+            except OSError:
+                pass
+            return None
+        except Exception:           # may pass on another try; the block stays text only meanwhile
+            return None
+
+
 def build_glb(job_dir: Path, job_file: Path) -> Path | None:
     """The part as binary glTF (metres, y-up, orange, smooth-shaded) cached as part.glb, or None without a source."""
     out = job_dir / "part.glb"
     if out.exists():
         return out
+    with job_lock(job_dir):
+        return out if out.exists() else _build_glb(job_dir, job_file, out)
+
+
+def _build_glb(job_dir: Path, job_file: Path, out: Path) -> Path | None:
     import numpy as np
     import trimesh
     step = job_dir / "part.step"
@@ -276,10 +441,7 @@ def build_glb(job_dir: Path, job_file: Path) -> Path | None:
     mesh = trimesh.graph.smooth_shade(mesh, angle=np.radians(35))
     mesh.visual = trimesh.visual.TextureVisuals(material=trimesh.visual.material.PBRMaterial(
         baseColorFactor=ACCENT, metallicFactor=0.0, roughnessFactor=0.55, name="part"))
-    with tempfile.NamedTemporaryFile(dir=job_dir, suffix=".glb", delete=False) as f:
-        tmp = Path(f.name)
-    tmp.write_bytes(trimesh.Scene(mesh).export(file_type="glb"))
-    tmp.replace(out)
+    _replace(job_dir, out.name, trimesh.Scene(mesh).export(file_type="glb"))
     return out
 
 
@@ -302,6 +464,7 @@ def toolpath_block(job: Job) -> str:
 
 def changed_block(job: Job) -> str:
     """What a design that started from the person's own part added and removed; every name is untrusted text."""
+    from fab_agent.existing import SAME_MM
     try:
         changes = json.loads((job.path.parent / "design.json").read_text()).get("changes")
         if not changes:
@@ -312,8 +475,40 @@ def changed_block(job: Job) -> str:
         total = f'{"More" if net > 0 else "Less"} material: {abs(net):.2f} cm&sup3;'
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return ""
-    return (f'<div class="block rests"><h2>What changed from the original</h2><p>{total}. Everywhere else the part was measured to be the same as the original, to within 0.02 mm.</p>'
-            f'<table>{"".join(rows) or "<tr><td>Nothing: the same part.</td></tr>"}</table></div>')
+    return (f'<div class="block rests diff"><h2>What changed from the original</h2><p>{total}. Everywhere else the part was measured to be the same as the original, to within {SAME_MM:g} mm.</p>'
+            f'{diff_viewer(job)}<table>{"".join(rows) or "<tr><td>Nothing: the same part.</td></tr>"}</table></div>')
+
+
+def diff_viewer(job: Job) -> str:
+    """Before, After and Both views of the part with what differs in the accent colour; empty when the job holds no original.
+
+    The models are drawn by the requests for them, not by the page. Until the first one has loaded the block says so, and when
+    one cannot be drawn the viewer is hidden."""
+    from fab_agent import existing
+    if not has_comparison(job.path.parent):
+        return ""
+    src, sri = MODEL_VIEWER
+    name = html.escape(display_name(job))
+    mm = f"{existing.SAME_MM:g}"
+    first = f"/job/{job.sha256}/after.glb"
+    buttons = "".join(f'<button type="button" aria-pressed="{"true" if k == "after" else "false"}" data-src="/job/{job.sha256}/{k}.glb" '
+                      f'data-alt="{alt}">{label}</button>' for k, label, alt in (
+                          ("before", "Before", f"3D model of the original of {name}; the surfaces that were changed are orange"),
+                          ("after", "After", f"3D model of the new {name}; the surfaces that were added or changed are orange"),
+                          ("both", "Both", f"3D model of the new {name} with the original as a translucent ghost; changed surfaces are orange")))
+    return (f'<div class="compare"><p class="quiet drawing" role="status">Drawing the comparison&hellip;</p>'
+            f'<div class="row" role="group" aria-label="Which part to show">{buttons}</div>'
+            f'<model-viewer src="{first}" alt="3D model of the new {name}; the surfaces that were added or changed are orange" '
+            f'camera-controls touch-action="pan-y" exposure="0.75" shadow-intensity="1" shadow-softness="1" interaction-prompt="none"></model-viewer>'
+            f'<p class="legend quiet"><i aria-hidden="true"></i>Orange surfaces differ from the other part by more than {mm} mm; grey ones are the same. '
+            'Both shows the original\'s removed surfaces as a translucent ghost.</p>'
+            f'<script type="module" src="{src}" integrity="{sri}" crossorigin="anonymous"></script>'
+            '<script>(()=>{const c=document.currentScript.parentElement,v=c.querySelector("model-viewer"),d=c.querySelector(".drawing"),'
+            'b=c.querySelectorAll(".row button"),fail=()=>{c.hidden=true};'
+            'v.addEventListener("load",()=>{d.hidden=true});v.addEventListener("error",fail);'
+            'c.querySelector("script[type=module]").addEventListener("error",fail);'
+            'b.forEach(x=>x.addEventListener("click",()=>{d.hidden=false;v.src=x.dataset.src;v.alt=x.dataset.alt;'
+            'b.forEach(y=>y.setAttribute("aria-pressed",y===x?"true":"false"))}))})()</script></div>')
 
 
 def rests_on(job) -> str:
@@ -365,6 +560,14 @@ def create_app(jobs_dir: Path, printer: Printer | None, approver: str = "person"
                 f'{status_span}'
                 f'<span class="quiet">{html.escape(sub)}</span><span class="quiet">{html.escape(printer_name)}</span></div>')
 
+    def job_or_404(sha: str) -> Job:
+        if not SHA256.fullmatch(sha):
+            raise HTTPException(404)
+        try:
+            return store.get(sha)
+        except KeyError:
+            raise HTTPException(404)
+
     @app.get("/", response_class=HTMLResponse)
     def index():
         rows = []
@@ -386,10 +589,7 @@ def create_app(jobs_dir: Path, printer: Printer | None, approver: str = "person"
 
     @app.get("/job/{sha}", response_class=HTMLResponse)
     def job_page(sha: str):
-        try:
-            j = store.get(sha)
-        except KeyError:
-            raise HTTPException(404)
+        j = job_or_404(sha)
         rep = store.report(j) or {"passed": False, "failures": ["not checked"]}
         s, e = j.settings(), j.estimates()
         approval = store.approval(j)
@@ -438,7 +638,7 @@ def create_app(jobs_dir: Path, printer: Printer | None, approver: str = "person"
 
     @app.get("/job/{sha}/preview.png")
     def preview(sha: str):
-        png = store.get(sha).preview_png()
+        png = job_or_404(sha).preview_png()
         if png is None:
             raise HTTPException(404)
         return Response(png, media_type="image/png")
@@ -450,10 +650,7 @@ def create_app(jobs_dir: Path, printer: Printer | None, approver: str = "person"
 
     @app.get("/job/{sha}/toolpath")
     def paths(sha: str):
-        try:
-            j = store.get(sha)
-        except KeyError:
-            raise HTTPException(404)
+        j = job_or_404(sha)
         data = gcode_view.build(j)
         if data is None:
             raise HTTPException(404)
@@ -462,11 +659,16 @@ def create_app(jobs_dir: Path, printer: Printer | None, approver: str = "person"
 
     @app.get("/job/{sha}/model.glb")
     def model(sha: str):
-        try:
-            j = store.get(sha)
-        except KeyError:
-            raise HTTPException(404)
+        j = job_or_404(sha)
         glb = build_glb(j.path.parent, j.path)
+        if glb is None:
+            raise HTTPException(404)
+        return Response(glb.read_bytes(), media_type="model/gltf-binary", headers={"Cache-Control": "private, max-age=86400"})
+
+    @app.get("/job/{sha}/{which}.glb")
+    def diff_model(sha: str, which: str):
+        j = job_or_404(sha)
+        glb = build_diff_glb(j.path.parent, which) if which in DIFFS else None
         if glb is None:
             raise HTTPException(404)
         return Response(glb.read_bytes(), media_type="model/gltf-binary", headers={"Cache-Control": "private, max-age=86400"})
@@ -475,7 +677,7 @@ def create_app(jobs_dir: Path, printer: Printer | None, approver: str = "person"
     def approve(sha: str, sha256: str = Form(...)):
         if view_only:
             raise HTTPException(403, "view only: approve in chat or in the terminal")
-        j = store.get(sha)
+        j = job_or_404(sha)
         if sha256 != j.sha256:
             raise HTTPException(409, "the job shown is not the job on file")
         try:

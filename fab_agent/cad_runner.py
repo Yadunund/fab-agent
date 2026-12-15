@@ -74,6 +74,8 @@ def run(script: Path, out_dir: Path, build_volume: tuple[float, float, float], n
     from fab_agent import existing
     changes = (existing.compare(part, script.parent, namespace.get("placement"), namespace.get("changes"))
                if any((script.parent / n).exists() for n in (existing.ORIGINAL, existing.SEAL)) else None)
+    if changes and changes["areas"] and not changes["problems"]:
+        existing.export_placed(script.parent, namespace.get("placement"), out_dir / existing.PLACED)
     return {
         "ok": True,
         "valid": bool(part.is_valid),

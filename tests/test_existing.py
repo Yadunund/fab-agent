@@ -178,6 +178,179 @@ def test_the_job_keeps_and_shows_what_changed(folder, jobs, capsys):  # noqa: F8
     assert JobStore(jobs).get(out["sha256"])
 
 
+def prepared(folder, jobs, capsys):
+    (folder / "part.py").write_text(TAB.replace('"tab"', '"<b>tab"').replace("intent = {", 'intent = {"tool_access": {"M4": {"from": (20, 0, 5), "to": (20, 0, 80), "d": 8}}, '))
+    (folder / "requirements.json").write_text(json.dumps(REQUIREMENTS))
+    (folder / "checks.json").write_text(json.dumps(CHECKS))
+    status, out = run(capsys, "prepare", str(folder))
+    out = json.loads(out)
+    assert status == 0, out
+    return out["sha256"]
+
+
+def parts_of(data: bytes) -> dict:
+    """Each coloured piece of a GLB: its name, colour and the x range it covers in mm."""
+    import trimesh
+    scene = trimesh.load(trimesh.util.wrap_as_stream(data), file_type="glb")
+    return {n: (tuple(g.visual.material.baseColorFactor), g.bounds[:, 0] * 1000) for n, g in scene.geometry.items()}
+
+
+def test_before_and_after_are_drawn_with_what_changed_in_the_accent_colour(folder, jobs, capsys):  # noqa: F811
+    from fastapi.testclient import TestClient
+
+    from fab_agent.ui import ACCENT, NEUTRAL
+    sha = prepared(folder, jobs, capsys)
+    assert (jobs / sha / existing.PLACED).is_file()
+    client = TestClient(create_app(jobs, None, view_only=True))
+    shown = {}
+    for which in ("before", "after", "both"):
+        r = client.get(f"/job/{sha}/{which}.glb")
+        assert r.status_code == 200 and r.headers["content-type"] == "model/gltf-binary"
+        assert r.headers["cache-control"].startswith("private")
+        shown[which] = parts_of(r.content)
+    after, before = shown["after"], shown["before"]
+    assert tuple(after["changed"][0]) == ACCENT and tuple(after["same"][0]) == NEUTRAL
+    assert after["changed"][1][0] > 28.9 and after["changed"][1][1] == pytest.approx(39, abs=0.1)     # the tab and the face it joins
+    assert after["same"][1][0] == pytest.approx(-30, abs=0.1)
+    assert before["changed"][1][0] > 28.9 and before["changed"][1][1] < 30.1                          # the end face that the tab covers
+    assert before["same"][1][1] == pytest.approx(30, abs=0.1)
+    assert tuple(shown["both"]["removed"][0])[3] < 255 and shown["both"]["removed"][0][:3] == ACCENT[:3]
+    assert {"changed", "same"} <= set(shown["both"])
+    page = client.get(f"/job/{sha}").text
+    for word in ("Before", "After", "Both"):
+        assert f">{word}</button>" in page
+    assert page.count('aria-pressed="true"') == 1 and 'alt="3D model of the new' in page and "orange" in page
+    assert f'src="/job/{sha}/after.glb"' in page and "&lt;b&gt;tab" in page and "<b>tab" not in page
+
+
+def test_without_the_original_the_changes_stay_text_only(folder, jobs, capsys):  # noqa: F811
+    from fastapi.testclient import TestClient
+    sha = prepared(folder, jobs, capsys)
+    for f in (jobs / sha).glob("*.glb"):
+        f.unlink()
+    (jobs / sha / existing.PLACED).unlink()
+    client = TestClient(create_app(jobs, None, view_only=True))
+    page = client.get(f"/job/{sha}")
+    assert page.status_code == 200 and "More material: 0.90 cm&sup3;" in page.text and "after.glb" not in page.text
+    assert client.get(f"/job/{sha}/after.glb").status_code == 404 and client.get(f"/job/{sha}/nothing.glb").status_code == 404
+
+
+def test_a_model_that_cannot_be_drawn_is_not_tried_again(folder, jobs, capsys, monkeypatch):  # noqa: F811
+    from fastapi.testclient import TestClient
+
+    from fab_agent import ui
+    sha = prepared(folder, jobs, capsys)
+    for f in (jobs / sha).glob("*.glb"):
+        f.unlink()
+    (jobs / sha / existing.PLACED).write_text("not a step file")
+    client = TestClient(create_app(jobs, None, view_only=True))
+    page = client.get(f"/job/{sha}").text
+    assert f"/job/{sha}/after.glb" in page and "Drawing the comparison" in page and "error" in page      # the page leaves the drawing to the request
+    assert not list((jobs / sha).glob("[abd]*.glb")) and not list((jobs / sha).glob("*.tmp"))
+    assert client.get(f"/job/{sha}/before.glb").status_code == 404 and (jobs / sha / "before.failed").is_file()
+    monkeypatch.setattr(existing, "read", lambda *a, **k: pytest.fail("tried again"))
+    assert client.get(f"/job/{sha}/before.glb").status_code == 404
+    assert ui.build_diff_glb(jobs / sha, "before") is None
+    assert not list((jobs / sha).glob("*.tmp"))
+
+
+def test_a_model_that_fails_for_another_reason_is_tried_again(folder, jobs, capsys, monkeypatch):  # noqa: F811
+    from fab_agent import ui
+    sha = prepared(folder, jobs, capsys)
+    real = existing.read
+    monkeypatch.setattr(existing, "read", lambda *a, **k: (_ for _ in ()).throw(MemoryError()))
+    assert ui.build_diff_glb(jobs / sha, "after") is None and not (jobs / sha / "after.failed").exists()
+    monkeypatch.setattr(existing, "read", real)
+    assert ui.build_diff_glb(jobs / sha, "after") is not None
+
+
+def test_the_models_are_drawn_once_when_asked_at_the_same_time(folder, jobs, capsys, monkeypatch):  # noqa: F811
+    from concurrent.futures import ThreadPoolExecutor
+
+    from fastapi.testclient import TestClient
+
+    from fab_agent import ui
+    sha = prepared(folder, jobs, capsys)
+    for f in (jobs / sha).glob("*.glb"):
+        f.unlink()
+    drawn, real = [], ui._differing
+    monkeypatch.setattr(ui, "_differing", lambda *a: drawn.append(1) or real(*a))
+    client = TestClient(create_app(jobs, None, view_only=True))
+    assert client.get(f"/job/{sha}").status_code == 200 and not drawn and not list((jobs / sha).glob("[abd]*.glb"))   # the page draws nothing
+    with ThreadPoolExecutor(4) as pool:
+        codes = list(pool.map(lambda _: client.get(f"/job/{sha}/after.glb").status_code, range(4)))
+    assert codes == [200] * 4 and len(drawn) == 1
+    assert not (jobs / sha / "before.glb").exists()
+
+
+def test_a_job_folder_is_reached_only_by_a_full_hash(folder, jobs, capsys):  # noqa: F811
+    from fastapi.testclient import TestClient
+    sha = prepared(folder, jobs, capsys)
+    client = TestClient(create_app(jobs, None, view_only=True))
+    for bad in ("a" * 62 + "..", "%2e%2e", "a" * 64 + "/..", sha[:63], sha.upper(), sha + "0"):
+        for tail in ("", "/after.glb", "/model.glb", "/preview.png", "/toolpath"):
+            assert client.get(f"/job/{bad}{tail}").status_code == 404, (bad, tail)
+    assert client.get(f"/job/{sha}/after.glb").status_code == 200
+    assert client.get(f"/job/{'0' * 64}/preview.png").status_code == 404
+
+
+def test_curved_faces_that_did_not_change_are_not_drawn_as_changed(tmp_path):
+    import numpy as np
+    import trimesh
+    from build123d import Box, Cylinder, GeomType, Pos, Sphere, export_step, fillet
+
+    from fab_agent import ui
+    from fab_agent.ui import ACCENT
+    base = Cylinder(60, 40) + Pos(0, 0, 20) * Sphere(48)
+    base = base - Cylinder(18, 100)
+    base = fillet(base.edges().filter_by(GeomType.CIRCLE).sort_by(lambda e: e.center().Z)[0], 1)
+    new = (base + Pos(65, 0, -5) * Box(20, 12, 12)).solid()
+    export_step(base, str(tmp_path / existing.PLACED))
+    export_step(new, str(tmp_path / "part.step"))
+    for which in ("before", "after"):
+        glb = ui.build_diff_glb(tmp_path, which)
+        scene = trimesh.load(trimesh.util.wrap_as_stream(glb.read_bytes()), file_type="glb")
+        changed = scene.geometry["changed"]
+        assert tuple(changed.visual.material.baseColorFactor) == ACCENT
+        (x0, z0, y1), (x1, z1, y0) = changed.bounds * 1000       # the glTF is y-up: its y is the part's z, its z the part's -y
+        margin = 4      # the tab spans x 55..75, y -6..6, z -11..1; a triangle or a cell of them may reach past it
+        assert 55 - margin < x0 and x1 < 75 + margin and -6 - margin < y0 and y1 < 6 + margin and -11 - margin < z0 and z1 < 1 + margin, (which, x0, x1, y0, y1, z0, z1)
+
+
+def test_a_rerun_job_does_not_show_what_an_earlier_run_drew(folder, jobs, capsys, monkeypatch):  # noqa: F811
+    first, add = [], JobStore.add
+
+    def same_job(self, sliced):         # slicing twice gives files that differ in their hash; the job folder is the same one
+        first.append(first[0] if first else add(self, sliced))
+        return first[-1]
+    monkeypatch.setattr(JobStore, "add", same_job)
+    sha = prepared(folder, jobs, capsys)
+    stale = {existing.PLACED: "an earlier original", "after.glb": "x", "before.glb": "x", "both.glb": "x", "part.glb": "x", "after.failed": ""}
+    for name, text in stale.items():
+        (jobs / sha / name).write_text(text)
+    assert prepared(folder, jobs, capsys) == sha
+    assert (jobs / sha / existing.PLACED).read_bytes().startswith(b"ISO-10303")
+    assert not [n for n in stale if n != existing.PLACED and (jobs / sha / n).exists()]
+
+
+def test_the_original_is_laid_out_only_for_a_comparison_with_areas_and_without_problems(folder, capsys):
+    assert checked(capsys, folder, TAB)["accepted"] and (folder / existing.PLACED).is_file()
+    assert checked(capsys, folder, LAID + "part = original.solid()\nchanges = {}\n")["accepted"]
+    assert not (folder / existing.PLACED).exists()
+    undeclared = LAID + "part = (original + Pos(34, 0, 2.5) * Box(10, 20, 5)).solid()\nchanges = {}\n"
+    assert not checked(capsys, folder, undeclared)["accepted"] and not (folder / existing.PLACED).exists()
+
+
+def test_a_tampered_original_is_not_laid_out(folder, tmp_path):
+    from build123d import Box, export_step
+    target = tmp_path / "placed.step"
+    assert existing.export_placed(folder, None, target) and target.is_file()
+    target.unlink()
+    export_step(Box(5, 5, 5), str(folder / existing.ORIGINAL))
+    assert not existing.export_placed(folder, None, target) and not target.exists()
+    assert not existing.export_placed(folder, "not a location", target)
+
+
 def test_files_that_cannot_be_used_say_what_to_do(plate, tmp_path, monkeypatch, capsys):
     from build123d import Box, Compound, Pos, export_step
     monkeypatch.setattr(existing, "DESIGNS", tmp_path / "designs")

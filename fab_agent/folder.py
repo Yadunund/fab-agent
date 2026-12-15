@@ -13,7 +13,7 @@ from pathlib import Path
 
 from jsonschema import Draft202012Validator
 
-from fab_agent import design, pipeline
+from fab_agent import design, existing, pipeline
 from fab_agent.printers.base import Machine
 from fab_agent.slicer import SliceError
 
@@ -42,7 +42,7 @@ def build(folder: Path, requirements: dict | None, machine: Machine) -> tuple[di
     """Runs part.py and exports the part into the folder. Returns the runner's report and why it is not acceptable."""
     script = folder / "part.py"
     try:
-        for name in ("part.step", "part.stl"):
+        for name in ("part.step", "part.stl", existing.PLACED):
             (folder / name).unlink(missing_ok=True)
     except OSError as err:
         return {"ok": False}, [f"cannot replace {err.filename}: {err.strerror}"]

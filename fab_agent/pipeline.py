@@ -11,9 +11,9 @@ import shutil
 import uuid
 from pathlib import Path
 
-from fab_agent import design, printers
+from fab_agent import design, existing, printers
 from fab_agent.gcode_check import check
-from fab_agent.job import JobStore
+from fab_agent.job import DRAWN, JobStore
 from fab_agent.slicer import PrintPreferences, slice_part
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,6 +51,10 @@ def store_job(req: dict, finish: dict, stl: Path, step: Path, work: Path, jobs_d
                        ("design.json", json.dumps(finish, indent=2, allow_nan=False))):
         (jobs_dir / job.sha256 / name).write_text(text)
     shutil.copy2(step, jobs_dir / job.sha256 / "part.step")
+    for name in (existing.PLACED, *DRAWN):
+        (jobs_dir / job.sha256 / name).unlink(missing_ok=True)
+    if (step.parent / existing.PLACED).is_file():
+        shutil.copy2(step.parent / existing.PLACED, jobs_dir / job.sha256 / existing.PLACED)
     log("checks: " + ("pass" if report["passed"] else "; ".join(report["failures"])))
     return {"status": "ready" if report["passed"] else "checks_failed", "sha256": job.sha256,
             "failures": report["failures"], "estimates": job.estimates(),

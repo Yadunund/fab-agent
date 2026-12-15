@@ -76,6 +76,13 @@ def test_a_stale_stl_is_not_kept(tmp_path, capsys):
     assert not (d / "part.stl").exists() and not (d / "part.step").exists()
 
 
+def test_a_stale_placed_original_is_not_kept(tmp_path, capsys):
+    d = make_folder(tmp_path)
+    (d / "original_placed.step").write_text("an earlier original")
+    run(capsys, "check", str(d))
+    assert not (d / "original_placed.step").exists()
+
+
 def test_a_ready_folder_becomes_the_same_job_as_make(tmp_path, jobs, capsys, monkeypatch):
     d = make_folder(tmp_path)
     code, out = prepare(capsys, d)

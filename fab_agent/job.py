@@ -24,6 +24,8 @@ from pathlib import Path
 PLATE_GCODE = "Metadata/plate_1.gcode"
 PLATE_MD5 = "Metadata/plate_1.gcode.md5"
 PLATE_PNG = "Metadata/plate_1.png"
+DRAWN = ("part.glb", "before.glb", "after.glb", "both.glb",         # the review page's models, drawn from part.step and
+         "before.failed", "after.failed", "both.failed")            # original_placed.step, and the marks of those that cannot be
 LOCK_WAIT_S = 120           # longer than any upload should take
 
 

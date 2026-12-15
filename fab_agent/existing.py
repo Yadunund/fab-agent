@@ -23,6 +23,7 @@ from scipy.spatial import cKDTree
 
 ORIGINAL = "original.step"
 SEAL = "original.sha256"    # made at import, so that a changed original is noticed
+PLACED = "original_placed.step"     # the original as `placement` lays it on the bed, written by every run that compares
 DESIGNS = Path(__file__).resolve().parents[1] / "out" / "designs"
 FITS = Path(__file__).resolve().parents[1] / "sim/fitcases/fitcases.json"
 SAME_MM = 0.02              # two surfaces this close are the same surface
@@ -357,6 +358,22 @@ def compare(part, folder: Path, placement, changes) -> dict:
         if len(places) > SHOWN:
             out["problems"].append(f"and at {len(places) - SHOWN} more places")
     return out
+
+
+def export_placed(folder: Path, placement, path: Path) -> bool:
+    """Writes the original, laid on the bed by `placement`, to `path`, so that it can be shown without running the design's
+    script again. False when the original is not the sealed file or `placement` is not a location."""
+    from build123d import Location, Pos, export_step
+    placement = Pos(0, 0, 0) if placement is None else placement
+    if not isinstance(placement, Location) or not (folder / ORIGINAL).is_file() or not (folder / SEAL).is_file():
+        return False
+    if _sha256(folder / ORIGINAL) != (folder / SEAL).read_text().strip():
+        return False
+    try:
+        export_step(_solids(placement * read(folder / ORIGINAL))[0], str(path))
+    except (Unusable, IndexError):
+        return False
+    return path.is_file()
 
 
 def warnings(comparison: dict | None) -> list[str]:
