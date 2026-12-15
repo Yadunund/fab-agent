@@ -1,0 +1,31 @@
+{
+  "id": "nest_mini_plug_holder",
+  "request": "A one-piece holder that hangs a Google Nest Mini (2nd gen, 98 mm) below its own plugged-in 53 mm power adapter, with the spare cable wound on a spool behind the speaker, no fasteners.",
+  "tags": {
+    "prompt_complexity": "expert",
+    "part_family": "mount",
+    "spec_quality": "complete",
+    "assembly_method": "none"
+  },
+  "assembly_method": "none",
+  "stated_assembly": true,
+  "size_mm": [
+    105.0,
+    199.6,
+    49.5
+  ],
+  "holes": [
+    {
+      "name": "adapter collar bore",
+      "d_mm": 54.0,
+      "count": 1,
+      "through": true
+    }
+  ],
+  "source": "vault probe 2026-12-13-nest-mini-plug-holder and out/designs/nest-mini-plug-holder/requirements.json (job 4a6db512): 105 x 199.6 x 49.5 mm, collar bore 54 +/- 0.2",
+  "inferred": [
+    "the collar bore is a full cylinder open at both ends",
+    "no mirror check: the port and the mic switch sit off centre",
+    "the cradle, tabs and slots are not scored: no measurement for them exists in the scorer"
+  ]
+}

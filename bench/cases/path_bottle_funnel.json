@@ -1,0 +1,29 @@
+{
+  "id": "path_bottle_funnel",
+  "request": "A one-piece funnel that screws onto the external neck thread of a PATH 25 oz bottle (37 mm major, 36 mm minor, 3 mm pitch) for tipping in powder, no wider than 50 mm, printed wide end down without a brim, with a mouth of 40 mm and a rim on the bed 4.1 mm wide.",
+  "tags": {
+    "prompt_complexity": "basic",
+    "part_family": "adapter",
+    "spec_quality": "complete",
+    "assembly_method": "screw thread"
+  },
+  "assembly_method": "screw thread",
+  "stated_assembly": true,
+  "size_mm": [
+    49.8,
+    49.8,
+    25.5
+  ],
+  "holes": [
+    {
+      "name": "throat",
+      "d_mm": 24.0,
+      "count": 1
+    }
+  ],
+  "source": "vault probe 2026-12-13-path-funnel-wide-rim and out/designs/path-bottle-funnel/requirements.json (job 904195ad): width 49.8, height 25.5, throat 24, mouth 40",
+  "inferred": [
+    "the throat is a through bore along the funnel axis",
+    "the thread, mouth cone, spout and rim width are not scored: no measurement for them exists in the scorer"
+  ]
+}

@@ -1,0 +1,55 @@
+{
+  "id": "hole_test_plate",
+  "request": "A test plate 80 x 24 x 6 mm with six vertical through-holes of 3, 4, 5, 6, 8 and 10 mm diameter and a 5 mm hole through its side, to see which hole sizes print open.",
+  "tags": {
+    "prompt_complexity": "basic",
+    "part_family": "test plate",
+    "spec_quality": "complete",
+    "assembly_method": "none"
+  },
+  "assembly_method": "none",
+  "stated_assembly": true,
+  "size_mm": [
+    80,
+    24,
+    6
+  ],
+  "holes": [
+    {
+      "name": "3 mm holes",
+      "d_mm": 3,
+      "count": 1
+    },
+    {
+      "name": "4 mm holes",
+      "d_mm": 4,
+      "count": 1
+    },
+    {
+      "name": "5 mm holes",
+      "d_mm": 5,
+      "count": 2
+    },
+    {
+      "name": "6 mm holes",
+      "d_mm": 6,
+      "count": 1
+    },
+    {
+      "name": "8 mm holes",
+      "d_mm": 8,
+      "count": 1
+    },
+    {
+      "name": "10 mm holes",
+      "d_mm": 10,
+      "count": 1
+    }
+  ],
+  "source": "vault probes 2026-12-12-a1-status-read (the six holes, the 5 mm sideways hole open end to end, 30 layers) and out/probe/hole_plate.json (plate size, diameters)",
+  "inferred": [
+    "the sideways hole runs along the 80 mm length, at y = 7.5 and z = 3 (probes/hole_plate.py)",
+    "the 5 mm entry counts the vertical hole and the sideways hole",
+    "the hole diameters are checked to the 0.2 mm default window, no compensation"
+  ]
+}

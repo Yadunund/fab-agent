@@ -36,6 +36,9 @@ BED = 256.0
 STEEP_DEG = 46.0             # from vertical: 45 plus meshing tolerance
 LIP_MM = 0.8                 # overhanging reach that two extrusion lines carry
 BRIDGE_MM = 10.0
+BED_TOL_MM = 0.05            # a point this close to the bed is on it
+BED_ZONE_MM = 1.0            # a steep region that grows from the bed and ends below this height may be a rounded bed edge's foot
+FOOT_REACH = 3.0             # ... if it reaches sideways at most this many times its height; a round edge's foot reaches 2.4
 THIN_MM = 0.8
 MIN_THIN_MM2 = 1.0
 VOXEL = 0.2
@@ -196,14 +199,18 @@ def _solid_grid(mesh):
     return voxelise(mesh, VOXEL, lo, tuple(n)), lo
 
 
-def unsupported_regions(mesh, grid=None) -> list[dict]:
+def unsupported_regions(mesh, grid=None, bed_zone_mm: float = BED_ZONE_MM) -> list[dict]:
     """Downward regions steeper than 45 degrees that are neither a small lip nor a bridge of at most 10 mm.
+
+    A region whose lowest point is on the bed, whose highest point is below `bed_zone_mm` and whose sideways reach is at most
+    `FOOT_REACH` times that height is the foot of a rounded or chamfered bed edge: each layer starts close to the one below
+    it, so it is not an overhang. A shallower ramp or a nearly flat plate is still judged. 0 turns this off.
 
     The bridge is measured at the region's ceiling. The curved sides under it (a round hole's or a slot's) may add a lip
     on each side; a wider arch is an overhang."""
     solid, lo = grid or _solid_grid(mesh)
     nz = mesh.face_normals[:, 2]
-    on_bed = mesh.triangles[:, :, 2].max(1) < mesh.bounds[0][2] + 0.05
+    on_bed = mesh.triangles[:, :, 2].max(1) < mesh.bounds[0][2] + BED_TOL_MM
     steep = (-nz > math.sin(math.radians(STEEP_DEG))) & ~on_bed
     ids = np.flatnonzero(steep)
     if not len(ids):
@@ -214,6 +221,9 @@ def unsupported_regions(mesh, grid=None) -> list[dict]:
         sub = mesh.submesh([comp], append=True, repair=False)
         area = float((sub.area_faces * -sub.face_normals[:, 2]).sum())
         if area < 0.1:
+            continue
+        height = sub.bounds[:, 2] - mesh.bounds[0][2]
+        if height[0] <= BED_TOL_MM and height[1] < bed_zone_mm and _local_width(sub) <= FOOT_REACH * height[1]:
             continue
         pts = trimesh.sample.sample_surface(sub, max(40, int(area * 4)), seed=0)[0]
         k = np.floor((pts[:, 2] - lo[2]) / VOXEL - 1.0).astype(int)
@@ -302,9 +312,9 @@ def thin_area(mesh) -> float:
     return worst
 
 
-def score_printability(mesh, s: Score) -> None:
+def score_printability(mesh, s: Score, bed_zone_mm: float = BED_ZONE_MM) -> None:
     grid = _solid_grid(mesh)
-    over = unsupported_regions(mesh, grid)
+    over = unsupported_regions(mesh, grid, bed_zone_mm)
     if over:
         s.fatal.append("unsafe_overhang")
         s.notes += [f"unsupported {o['area_mm2']} mm2, reach {o['reach_mm']} mm at {o['at']}" for o in over]

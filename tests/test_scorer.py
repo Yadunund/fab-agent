@@ -1,6 +1,7 @@
 """The scorer against parts whose verdict is known; every wrong part must fail for its own reason."""
 
 import json
+import math
 import sys
 import zipfile
 from pathlib import Path
@@ -87,6 +88,13 @@ def slotted(travel, lean=0.0):
     return box(40, 10, 20) - Pos(0, 0, 10) * cut
 
 
+def ramp(deg: float, rise: float = 0.8):
+    """A block with a flange whose underside rises `rise` from the bed at `deg` degrees, then runs flat."""
+    reach = rise / math.tan(math.radians(deg))
+    return extrude(Plane.XZ * Polygon((-10, 0), (0, 0), (reach, rise), (reach, rise + 0.8), (0, rise + 0.8), (0, 20), (-10, 20),
+                                      align=None), 10, both=True)
+
+
 SHAPES = {
     "block": (lambda: box(40, 20, 4), []),
     "8 mm bridge": (lambda: box(30, 10, 20) - box(8, 10, 10), []),
@@ -101,7 +109,13 @@ SHAPES = {
     "12 mm travel slot": (lambda: slotted(12), ["unsafe_overhang"]),
     "wide round arch": (lambda: box(60, 20, 30) - Rot(90, 0, 0) * Cylinder(20, 20), ["unsafe_overhang"]),
     "1 mm bed rounding": (lambda: bed_rounded(1.0), []),
-    "3 mm bed rounding": (lambda: bed_rounded(3.0), ["unsafe_overhang"]),
+    "3 mm bed rounding": (lambda: bed_rounded(3.0), []),
+    "6 mm bed rounding": (lambda: bed_rounded(6.0), ["unsafe_overhang"]),
+    "30 degree ramp off the bed": (lambda: ramp(30), []),
+    "10 degree ramp off the bed": (lambda: ramp(10), ["unsafe_overhang"]),
+    "3 degree ramp off the bed": (lambda: ramp(3), ["unsafe_overhang"]),
+    "10 mm ledge at 0.6 mm": (lambda: box(10, 20, 20) + Pos(10, 0, 0.6) * box(10, 20, 2), ["unsafe_overhang"]),
+    "5 mm ledge at 5 mm": (lambda: box(10, 20, 20) + Pos(7.5, 0, 5) * box(5, 20, 2), ["unsafe_overhang"]),
     "0.6 mm wall": (lambda: box(40, 20, 2) + box(30, 0.6, 15), ["thin_shell"]),
     "1.2 mm wall": (lambda: box(40, 20, 2) + box(30, 1.2, 15), []),
     "tall on a small base": (lambda: box(10, 10, 40), ["not_designed_for_printing"]),
@@ -115,6 +129,14 @@ def test_printability(tmp_path, name):
     export_stl(make(), str(tmp_path / "p.stl"), tolerance=0.01, angular_tolerance=0.1)
     s = scorer.Score()
     scorer.score_printability(trimesh.load(tmp_path / "p.stl"), s)
+    assert s.fatal == fatal, s.notes
+
+
+@pytest.mark.parametrize("radius,fatal", [(1.0, []), (3.0, ["unsafe_overhang"])])
+def test_bed_zone_off_judges_every_steep_region_alike(tmp_path, radius, fatal):
+    export_stl(bed_rounded(radius), str(tmp_path / "p.stl"), tolerance=0.01, angular_tolerance=0.1)
+    s = scorer.Score()
+    scorer.score_printability(trimesh.load(tmp_path / "p.stl"), s, bed_zone_mm=0)
     assert s.fatal == fatal, s.notes
 
 
@@ -145,3 +167,10 @@ def test_an_assembly_method_nobody_chose_fails_the_run(tmp_path):
     r = run(tmp_path, bracket(), used_assembly="heat-set inserts")
     assert r["metrics"]["unconfirmed_assembly_choice_count"] == 1 and not r["completed"]
     assert run(tmp_path, bracket(), used_assembly="heat-set inserts", confirmed_assembly=True)["completed"]
+
+
+@pytest.mark.parametrize("path", sorted((ROOT / "bench/cases").glob("*.json")), ids=lambda p: p.stem)
+def test_every_case_names_itself_and_its_checks(path):
+    c = json.loads(path.read_text())
+    assert c["id"] == path.stem and c["request"] and c["tags"]
+    assert all(("fit_case" in h) != ("d_mm" in h) for h in c.get("holes", []))
