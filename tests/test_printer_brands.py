@@ -174,3 +174,23 @@ class TestSdCard(PrinterContract):
         printer.folder.rmdir()
         with pytest.raises(RuntimeError, match="insert the card"):
             printer.status()
+
+
+def test_a_job_can_be_rewritten_and_a_bed_setpoint_changed_on_any_machine(tmp_path):
+    m = printers.machine(printers.MOCK)
+    trimesh.creation.box((30, 20, 3)).export(tmp_path / "p.stl")
+    job = Job.load(slice_part(tmp_path / "p.stl", tmp_path, m))
+    assert "M140 S90" not in job.gcode()
+    edited = job.rewritten(tmp_path / "edited.gcode.3mf", lambda g: m.set_bed_c(g, 90))
+    assert edited.gcode() != job.gcode() and "M140 S90" in edited.gcode() and edited.sha256 != job.sha256
+    assert not check(edited, "PLA", m)["passed"]
+
+
+def test_an_isolated_simulated_printer_is_private_and_reports_what_it_received(tmp_path):
+    with printers.isolated(printers.MOCK) as (printer, received):
+        assert printer.status().state is printers.State.IDLE and list(received.iterdir()) == []
+        with printers.isolated(printers.MOCK) as (other, other_received):
+            assert other.mqtt_port != printer.mqtt_port and other_received != received
+    with pytest.raises(ValueError):
+        with printers.isolated("somewhere"):
+            pass

@@ -139,3 +139,12 @@ def simulated_a1(**changes):
         return
     with SimulatedA1(c["serial"], c["access_code"], mqtt_port=c["mqtt_port"], ftps_port=c["ftps_port"]) as sim:
         yield BambuA1("mock", **c | {"mqtt_port": sim.mqtt_port, "ftps_port": sim.ftps_port})
+
+
+@contextlib.contextmanager
+def isolated_simulated_a1(print_s: float = 120.0, tick_s: float = 1.0):
+    """A simulated A1 on free ports that only this process uses. Yields the driver connected to it and the simulator, whose
+    `files` hold what the printer received; both are gone when the block ends."""
+    s = SIMULATED_A1
+    with SimulatedA1(s["serial"], s["access_code"], mqtt_port=0, ftps_port=0, print_s=print_s, tick_s=tick_s) as sim:
+        yield BambuA1("mock", **s | {"mqtt_port": sim.mqtt_port, "ftps_port": sim.ftps_port}), sim

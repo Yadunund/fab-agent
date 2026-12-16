@@ -80,6 +80,21 @@ class Job:
         with zipfile.ZipFile(self.path) as z:
             return z.read(PLATE_GCODE).decode()
 
+    def rewritten(self, dst: Path, edit) -> "Job":
+        """A copy of the job at `dst` whose plate G-code is `edit(gcode)`, with the embedded md5 matching the new G-code.
+
+        For tests and the bench. The copy is a new job with its own hash: no approval carries over, and it is checked like any other."""
+        with zipfile.ZipFile(self.path) as zin, zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zout:
+            gcode = edit(zin.read(PLATE_GCODE).decode()).encode()
+            for item in zin.infolist():
+                data = zin.read(item.filename)
+                if item.filename == PLATE_GCODE:
+                    data = gcode
+                elif item.filename == PLATE_MD5:
+                    data = hashlib.md5(gcode).hexdigest().upper().encode()
+                zout.writestr(item, data)
+        return Job.load(dst)
+
     def has_brim(self) -> bool:
         return re.search(r"^;\s*(?:FEATURE|TYPE):\s*(?:Brim|Skirt/Brim)\s*$", self.gcode(), re.M | re.I) is not None
 

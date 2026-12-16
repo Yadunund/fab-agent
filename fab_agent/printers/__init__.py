@@ -14,7 +14,7 @@ import tomllib
 from pathlib import Path
 
 from fab_agent.printers import orca
-from fab_agent.printers.bambu import BambuA1, simulated_a1
+from fab_agent.printers.bambu import BambuA1, isolated_simulated_a1, simulated_a1
 from fab_agent.printers.base import READY, Machine, Material, Printer, PrinterRefused, SendRefused, State, Status
 from fab_agent.printers.klipper import Klipper
 from fab_agent.printers.octoprint import OctoPrint
@@ -88,3 +88,13 @@ def connect(name: str, config: Path | None = None):
             yield printer
     else:
         yield driver(name, config).from_config(name, _entry(name, config or CONFIG), machine(name, config))
+
+
+@contextlib.contextmanager
+def isolated(name: str = MOCK, print_s: float = 120.0, tick_s: float = 1.0):
+    """A simulated printer that only this process uses, on free ports. Yields the connected driver and the folder holding
+    every file the printer received; both are gone when the block ends."""
+    if name != MOCK:
+        raise ValueError("only the mock printer can be simulated")
+    with isolated_simulated_a1(print_s=print_s, tick_s=tick_s) as (printer, sim):
+        yield printer, sim.files

@@ -112,6 +112,10 @@ class Machine:
         far = [math.hypot(x - cx, y - cy) for x, y in self.bed]
         return len(far) > 8 and max(far) - min(far) < 0.02 * max(far)
 
+    def set_bed_c(self, gcode: str, celsius: int) -> str:
+        """The G-code with every bed setpoint (M140, M190) at `celsius`."""
+        return re.sub(r"(?m)^(M1[49]0 S)\d+", rf"\g<1>{celsius}", gcode)
+
     def describe(self) -> str:
         w, d, h = self.build_volume
         area = f"round bed {w:g} mm across, {h:g} mm high" if self.round else f"{w:g} x {d:g} x {h:g} mm build volume"
