@@ -22,6 +22,9 @@
       printer models OrcaSlicer has a profile for, as `machine` in printers.toml wants them
   python -m fab_agent try-printer NAME
       slice and check test parts for a printer in printers.toml, in every material; does not contact the printer
+  python -m fab_agent assembly rules | check DIR [--catalog FILE] | query DIR QUERY ...
+      multi-part mechanical assemblies: the design rules, the checks of DIR/assembly.py against DIR/brief.json, and
+      geometry queries (see fab_agent/assembly/cli.py)
   python -m fab_agent make "REQUEST" [--photo FILE ...] [--printer mock|NAME]
       design, slice and check a part from a text request; prints JSON on stdout (status: questions, ready,
       checks_failed or error) and progress on stderr; exits 0 for questions and ready
@@ -50,6 +53,10 @@ JOBS = Path(os.environ.get("FAB_JOBS", ROOT / "jobs"))
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["assembly"]:
+        from fab_agent.assembly import cli
+        return cli.main(argv[1:])
     ap = argparse.ArgumentParser(prog="fab_agent")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("prepare")

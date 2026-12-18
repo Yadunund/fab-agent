@@ -1,6 +1,7 @@
 # fab-agent
 
-fab-agent turns a request for a part into a checked 3D-print job. If you are a coding agent, you do the design work: the
+fab-agent turns a request for a part into a checked 3D-print job, and designs multi-part mechanical assemblies from a
+written brief. If you are a coding agent, you do the design work: the
 person talks to you, and the commands here give you the rules, measure your CAD and prepare the job.
 
 ## Pick the skill
@@ -8,6 +9,7 @@ person talks to you, and the commands here give you the rules, measure your CAD 
 | The person wants | Read and follow |
 |---|---|
 | a part designed, changed or printed | [skills/design-part/SKILL.md](skills/design-part/SKILL.md) |
+| a multi-part mechanical assembly (shafts, bearings, housings, gears, fasteners) from a written brief | [skills/design-assembly/SKILL.md](skills/design-assembly/SKILL.md) |
 | a printer added, or help with one whose jobs are refused | [skills/onboard-printer/SKILL.md](skills/onboard-printer/SKILL.md) |
 
 ## Always

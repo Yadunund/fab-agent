@@ -1,0 +1,11 @@
+{
+  "note": "Test fixture, not a catalogue. Dimensions in mm, checked against the published tables below.",
+  "parts": [
+    {"designation": "6204", "family": "bearing", "d": 20, "outer": 47, "width": 14,
+     "source": "SKF 6204 deep groove ball bearing, 20 x 47 x 14 mm; distributor listings of the SKF 6204 family (uk.rs-online.com, 6204 NR / 6204-2RSH) and NSK 6204 data sheet (oss.nsk.com/6204-dgbb-sr.html)"},
+    {"designation": "ISO 4762 M6x20", "family": "screw", "d": 6, "length": 20, "dk": 10, "k": 6, "s": 5,
+     "source": "ISO 4762 table 1, M6 row: dk max 10, k max 6, hexagon socket s 5, pitch 1 (fasten.it/norms/norm/din_en_iso_4762)"},
+    {"designation": "ISO 7089 6", "family": "washer", "d1": 6.4, "d2": 12, "h": 1.6,
+     "source": "ISO 7089 nominal size 6: d1 6.4, d2 12, h 1.6 (fasten.it/norms/norm/din_en_iso_7089)"}
+  ]
+}
