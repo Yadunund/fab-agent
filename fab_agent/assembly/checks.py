@@ -21,13 +21,15 @@ SPREAD = ("retaining_ring", "o_ring")      # elastic parts that come off by spre
 # `Screw cover` is not. Longer phrases are tried first.
 PHRASES = (("lead", "screw"), ("power", "screw"), ("ball", "screw"), ("lead", "spindle"), ("gear", "wheel"),
            ("retaining", "ring"), ("snap", "ring"), ("o", "ring"), ("dowel", "pin"), ("circlip",), ("seal",),
-           ("bearing",), ("screw",), ("bolt",), ("nut",), ("washer",), ("dowel",), ("key",), ("gear",), ("pinion",))
+           ("adjusting", "ring"), ("bearing",), ("screw",), ("bolt",), ("nut",), ("washer",), ("dowel",), ("key",), ("gear",),
+           ("pinion",), ("shim",), ("spacer",))
 PHRASE_FAMILY = {("lead", "screw"): "power_screw", ("power", "screw"): "power_screw", ("ball", "screw"): "power_screw",
                  ("lead", "spindle"): "power_screw", ("gear", "wheel"): "gear", ("retaining", "ring"): "retaining_ring",
                  ("snap", "ring"): "retaining_ring", ("o", "ring"): "o_ring", ("dowel", "pin"): "dowel",
                  ("circlip",): "retaining_ring", ("seal",): "seal", ("bearing",): "bearing", ("screw",): "screw",
                  ("bolt",): "screw", ("nut",): "nut", ("washer",): "washer", ("dowel",): "dowel", ("key",): "key",
-                 ("gear",): "gear", ("pinion",): "gear"}
+                 ("gear",): "gear", ("pinion",): "gear", ("adjusting", "ring"): "adjusting_ring", ("shim",): "shim",
+                 ("spacer",): "spacer"}
 NOT_CATALOGUE = ("gear", "power_screw")          # families whose designation is data, not a catalogue row
 SQUEEZE_FRACTION = 0.35      # overlap an O-ring may share with its groove and bore: its compression
 THREAD_DEPTH = 0.6           # radial depth of a thread, in pitches: the overlap a fastener may have with its tapped hole
@@ -632,10 +634,11 @@ def check_tool_access(ctx: Context) -> list[dict]:
 
 def check(bodies: dict[str, Shape], brief: dict, catalogue: Catalogue | None = None) -> dict:
     """Run every check. Returns {"clean": bool, "counts": {...}, "results": [...]}."""
+    from fab_agent.assembly import rules
     ctx = Context(bodies, brief, catalogue)
     results: list[dict] = []
     for fn in (check_solids, check_names, check_parts_list, check_interference, check_designations, check_catalogue, check_connected,
-               check_motions, check_gears, check_tool_access, check_disassembly):
+               check_motions, check_gears, check_tool_access, check_disassembly, *rules.CHECKS):
         results += fn(ctx)
     counts = {s: sum(r["status"] == s for r in results) for s in ("pass", "fail", "skip")}
     return {"clean": counts["fail"] == 0, "counts": counts, "results": results}

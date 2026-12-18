@@ -32,6 +32,13 @@ BRIEF_SCHEMA = {
                     "designation": {"type": "string", "description": "standard part: looked up in the catalogue"},
                     "custom": {"type": "boolean", "description": "a made-to-order part whose family is a standard-part "
                                "family (a custom shaft seal, a special screw): it needs no designation"},
+                    "material": {"type": "string", "description": "steel, cast iron or aluminium: the thread engagement "
+                                 "a screw needs in this part follows from it (other materials are not judged)"},
+                    "role": {"type": "string", "description": "what the part does where its name does not say: `jam nut` or "
+                             "`lock nut` for a nut that only locks another (it needs no 0.8 d height)"},
+                    "locking": {"type": "boolean", "description": "a nut: something other than a lock washer or a lock nut "
+                                "locks it (a locking pin, a set screw, a locking compound). On a locking element: it locks the "
+                                "nut it touches"},
                     "family": {"type": "string", "description": "bearing, seal, screw, nut, washer, key, "
                                "retaining_ring, o_ring, dowel, gear, power_screw or any other word; overrides the "
                                "catalogue's family and the family read from the name"},
@@ -71,6 +78,21 @@ BRIEF_SCHEMA = {
                                      "delta2": {"type": "number"},
                                      "centre_distance": {"type": "number", "description": "overrides the computed one"}}},
         },
+        "arrangements": {
+            "description": "Bearing arrangement intent per rotating member (an entry of `axes`). locating_floating: one "
+                           "bearing holds both axial directions, the others float. cross_located: two bearings, each "
+                           "holds one direction. adjusted_O / adjusted_X: a pair that holds one direction each and is "
+                           "adjusted by shims, a shaft nut or an adjusting ring, acting on the inner rings (O) or on the "
+                           "outer rings (X). thrust: one bearing holds the axial direction `direction`, another may hold "
+                           "the opposite one.",
+            "type": "array",
+            "items": {"type": "object", "required": ["axis", "type"], "additionalProperties": False,
+                      "properties": {"axis": {"type": "string", "description": "name of an entry of `axes`"},
+                                     "type": {"enum": ["locating_floating", "adjusted_O", "adjusted_X", "cross_located",
+                                                       "thrust"]},
+                                     "direction": {**_VEC, "description": "thrust: the axial direction the thrust "
+                                                   "bearing holds"}}},
+        },
         "options": {
             "type": "object", "additionalProperties": False,
             "properties": {
@@ -98,6 +120,11 @@ def load_brief(path: str | Path) -> dict:
     problems = sorted(f"{'/'.join(map(str, e.absolute_path)) or 'brief'}: {e.message}"
                       for e in jsonschema.Draft202012Validator(BRIEF_SCHEMA).iter_errors(brief))
     axes = {a["name"] for a in brief.get("axes", [])} if isinstance(brief, dict) else set()
+    for a in brief.get("arrangements", []) if isinstance(brief, dict) else []:
+        if a.get("axis") not in axes:
+            problems.append(f"arrangement of axis {a.get('axis')!r}: `axis` must name an entry of `axes`")
+        if a.get("type") == "thrust" and "direction" not in a:
+            problems.append("a thrust arrangement needs `direction`")
     for m in brief.get("motions", []) if isinstance(brief, dict) else []:
         if m.get("type") == "rotate" and m.get("axis") not in axes:
             problems.append(f"motion {m.get('name', '')!r}: `axis` must name an entry of `axes`")
@@ -118,6 +145,9 @@ def _directions(brief):
     for i, a in enumerate(brief.get("axes", [])):
         if isinstance(a, dict) and "direction" in a:
             yield f"axes/{i}/direction", a["direction"]
+    for i, a in enumerate(brief.get("arrangements", [])):
+        if isinstance(a, dict) and "direction" in a:
+            yield f"arrangements/{i}/direction", a["direction"]
     for i, m in enumerate(brief.get("motions", [])):
         if isinstance(m, dict) and "direction" in m:
             yield f"motions/{i}/direction", m["direction"]

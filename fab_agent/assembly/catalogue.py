@@ -20,16 +20,20 @@ A mapping that names a dimension the family does not have, or a column the table
 
 Families and their dimension names (millimetres):
 
-    bearing         d bore, outer outside diameter, width
+    bearing         d bore, outer outside diameter, width; optional abutment limits: shaft_abut_min (the maker's d_a
+                    min), shaft_abut_max (d_a max), bore_abut_min (D_a min), bore_abut_max (D_a max). SQLite column names
+                    ignore case, so the maker's d_a and D_a get distinct names here
     seal            d shaft diameter, outer bore diameter, width         (radial shaft seal)
     screw           d nominal diameter, length under head, dk head diameter, k head height, s socket or key size
     nut             d nominal diameter, m height, s width across flats
     washer          d1 hole diameter, d2 outer diameter, h thickness
-    key             b width, h height, length                            (parallel key)
+    key             b width, h height, length; optional t1 (keyway depth in the shaft), t2 (keyway depth in the hub)
     retaining_ring  d shaft diameter, s thickness, d2 groove diameter, outer outside diameter (optional);
+                    groove_width (optional, nominal groove width m);
                     inner free inside diameter (optional; its presence marks an internal ring, whose d2 is the
                     groove diameter in the bore)
-    o_ring          d1 inside diameter, cs cross-section
+    o_ring          d1 inside diameter, cs cross-section; optional squeeze_min, squeeze_max (compression of the
+                    cross-section, percent)
     dowel           d diameter, length
 """
 
@@ -45,10 +49,12 @@ from fab_agent.assembly.names import normalise_designation
 
 FAMILIES = ("bearing", "seal", "screw", "nut", "washer", "key", "retaining_ring", "o_ring", "dowel")
 DIMENSIONS = {
-    "bearing": ("d", "outer", "width"), "seal": ("d", "outer", "width"),
+    "bearing": ("d", "outer", "width", "shaft_abut_min", "shaft_abut_max", "bore_abut_min", "bore_abut_max"),
+    "seal": ("d", "outer", "width"),
     "screw": ("d", "length", "dk", "k", "s"), "nut": ("d", "m", "s"), "washer": ("d1", "d2", "h"),
-    "key": ("b", "h", "length"), "retaining_ring": ("d", "s", "d2", "outer", "inner"),
-    "o_ring": ("d1", "cs"), "dowel": ("d", "length"),
+    "key": ("b", "h", "length", "t1", "t2"),
+    "retaining_ring": ("d", "s", "d2", "outer", "inner", "groove_width"),
+    "o_ring": ("d1", "cs", "squeeze_min", "squeeze_max"), "dowel": ("d", "length"),
 }
 DEFAULT_MAPPING = {"sources": [{"table": "fab_parts", "designation": "designation", "family": {"column": "family"}}]}
 

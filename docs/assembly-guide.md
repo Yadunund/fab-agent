@@ -111,6 +111,12 @@ Moves are tested in steps, so two limits apply:
 | `gears:A-B` | tip diameters, centre distance and axes match z, m_n, beta and the profile shifts x: parallel axes and at least half the narrower face width overlapping axially for cylindrical pairs; for bevel pairs the pitch-cone apexes coincide and the shaft angle is delta1 + delta2 |
 | `disassembly` | every body can be taken out by straight moves, at most two segments each, or, for a retaining ring or O-ring, by spreading; the order is written to `checks.json` and the assembly order is its reverse |
 | `tool_access:NAME` | each screw has room above its head for a driver |
+| `double_fits[:BODY]` | no part is located twice in one direction, and none is centred twice (see below) |
+| `required_motion:NAME`, `unintended_motion[:BODY]` | each declared motion is feasible, and with the housing held nothing else can move (see below) |
+| `bearing_support:AXIS` | each axial direction of a rotating member is held by exactly one bearing, as the declared arrangement says |
+| `seats:ring:`, `seats:key:`, `seats:seal:`, `seats:o_ring:`, `seats:shaft_nut:` | retaining rings, keys, shaft seals, O-rings and shaft nuts sit in seats of standard size |
+| `abutments:BEARING` | every shoulder, spacer and cover against a bearing is within the catalogue's abutment limits and touches one ring |
+| `screw_joints:POS` | each screw has the thread engagement its receiving material needs (or a nut) and passes through medium clearance holes |
 
 `catalogue_dims` fails for a part it could not compare (the catalogue row gives no dimension measurable on the body) and
 for a part the brief calls standard that has no catalogue row; it never passes by comparing nothing.
@@ -135,6 +141,124 @@ for a part the brief calls standard that has no catalogue row; it never passes b
 - *O-ring squeeze*: at most 35 % of the ring's volume per neighbour.
 
 Each result has a status (`pass`, `fail`, `skip`), the bodies involved and, on failure, a hint.
+
+## Machine-design checks
+
+These six checks read the brief (`housings`, `axes`, `motions`, `arrangements`, `material` of a part), the catalogue and the
+contacts between the bodies. They share one model of how the bodies touch (`fab_agent/assembly/mechanics.py`):
+
+- A **plane contact** is a pair of planar faces within `contact_tolerance`. It is frictionless: a part can push its
+  counterpart only along the face normal. A retaining ring also holds a face that stands off by up to the groove play
+  (groove width - ring thickness) + 0.05 mm, when the ring rests on the far groove wall.
+- A **cylinder fit** is an external and an internal cylinder of the same radius on one axis. It centres a part radially and
+  never locates it axially, so an outer ring sliding in a bore is not joined to the housing along the axis.
+- A **rigid join** is a thread (screw or nut in a tapped hole or on a thread, hole radius within a thread depth of the
+  nominal) or a press fit (dowel pin, shaft seal in its bore). An O-ring is one piece with the part that carries its groove.
+  The housing parts and everything rigidly joined to them are the ground.
+- A **rolling bearing** is two rings. A contact on its end face belongs to the inner ring inside the pitch circle (radius
+  (d + D) / 4) and to the outer ring outside it. The rings are locked against each other in every motion except the turn
+  about the bearing axis.
+
+### `double_fits`
+
+A part is *located* in a direction when one of its faces rests against a counterpart that blocks it that way. It is located
+twice when two stops in the same direction are different planes of one counterpart, or are two counterparts whose own pushes
+along that direction reach a common body (the housing, for example). Over-located parts bind or load their bearings: with
+tolerances only one of the two stops really bears.
+
+- Direction counts: a floor (-z) and a side wall (-x) are not a double fit. Every direction that a plane contact has as its
+  normal is tested.
+- Screws, nuts, washers, shaft nuts, shims, spacers, adjusting rings, shaft seals, O-rings and keys never locate: they are
+  not tested as located parts, and are not counted as stops. A retaining ring passes the stop to the part it pushes. A
+  bearing's rings are tested one by one.
+- Radial: a part with two coaxial centring fits of different radii whose counterparts are the same body, the same rigid group
+  or both ground. Bearings, seals, rings and fasteners are not centring fits.
+
+Fix: leave one of the two stops clear by 0.5 mm or more (a cover that presses a bearing outer ring with a spigot stands off
+its housing face by 0.5 mm), or make one a set of shims, so one stop is adjustable. A floating bearing's outer ring has no
+axial stop; a clamped one is a second locating bearing.
+
+### `required_motion` and `unintended_motion`
+
+With the housing held, each rigid group (bodies joined by threads and press fits) is a rigid body with a twist (velocity and
+turn). Every contact point says the counterpart may move away along the contact normal and not into it; the check solves
+linear programs (scipy `linprog`) on these inequalities. Bearings are joints: the inner ring may turn about the bearing axis
+relative to the outer, a ring fitted on a shaft or in a bore turns with it, and a power screw (family `power_screw`, thread
+`[Tr 20x4]` in the name) in its nut (family `nut`: name the carriage `Lead nut`, or `family: nut` in the brief) is coupled
+by its lead.
+
+- `required_motion:NAME`: each declared `rotate` is feasible in both senses and each `translate` in its direction, with the
+  declared reference group (the biggest member) moving as declared and the others free. A blocked motion names the contacts.
+- `unintended_motion`: for every group, in every one of the six twist components in both senses, with the declared motions
+  of the reference removed, a linear program looks for a motion. A found free motion is probed: the moving bodies are moved
+  by 2 mm of their largest displacement. If they hit something on the way it is **play** (clearance in a hole, a floating
+  bearing's gap) and passes; if nothing is hit the part is **loose** and fails. A ring, washer, shim or spacer may turn about
+  its own axis. At most 48 free motions are probed; when there are more, the check is skipped with the count of the
+  motions left unprobed, never passed.
+
+Fix: give the loose part a stop on each side it can move toward (shoulder, ring, spacer, nut, key), lock a hub against
+turning with a key, or close the gap to under 2 mm. Without a housing in `housings`, the check is skipped.
+
+### `bearing_support`
+
+Needs `arrangements` in the brief: one entry per rotating member (an entry of `axes`) with `type`:
+
+| Type | Passes when |
+|---|---|
+| `locating_floating` | exactly one bearing holds both axial directions, or two bearings next to each other (touching, or against one spacer or housing rib) hold one direction each; the others hold none, and each keeps one ring free of axial stops |
+| `cross_located` | each axial direction is held by exactly one bearing, and not the same one |
+| `adjusted_O` | as cross-located, plus an adjusting element (shims, a spacer, a shaft nut or an adjusting ring) in the path of the inner rings or of the outer rings |
+| `adjusted_X` | the same: the element may be on either side |
+| `thrust` | exactly one bearing holds the axial `direction` and not the opposite one; the opposite is held by at most one other |
+
+A bearing holds a direction when the shaft can push its inner ring that way (a shoulder, ring or nut on the shaft) and its
+outer ring can push the ground that way (a housing shoulder, or a cover that screws to the housing). A retaining ring that
+rests on the far wall of its groove holds a face across the groove play. Without `arrangements` the check is skipped, listing
+the bearings. Fix: shoulder or ring on the inner ring plus a stop on the outer ring for the direction a bearing must hold;
+none on the outer ring of a floating bearing.
+
+### `seats`
+
+- Retaining ring: the groove (a cylinder of the carrying part on the ring's axis) has the catalogue's groove diameter `d2`
+  and, where the catalogue gives it, the groove width `groove_width` (within `dimension_tolerance`); the ring fits (groove
+  width >= ring thickness).
+- Key: between a shaft and a hub on one axis; section b x h standard for the shaft diameter (DIN 6885-1 table in
+  `rules.py`), keyway depths t1 (shaft) and t2 (hub) equal to the catalogue's `t1`, `t2`, or the standard's when the row has
+  none; the key is not longer than the hub.
+- Shaft seal: on a shaft of its bore diameter, over its full width, and in a bore of its outside diameter.
+- O-ring: its squeeze (the cross-section's penetration into the two surfaces that hold it, in percent of the cross-section)
+  lies in the catalogue row's `squeeze_min` to `squeeze_max`. Without the range the ring is skipped.
+- Shaft nut (a nut threaded on a rotating member): locked by a lock washer with a tab against it (a washer named lock or tab
+  washer, or with a designation MB, MBL, DIN 5406 or DIN 462), by a lock or jam nut against it, or by something else the
+  brief declares with `locking: true` on the nut (or on a locking element touching it). A plain washer does not lock.
+
+### `abutments`
+
+For each bearing whose catalogue row has `shaft_abut_min`/`shaft_abut_max` (the maker's d_a min/max) or
+`bore_abut_min`/`bore_abut_max` (D_a min/max): a part against the inner ring abuts on a diameter (twice its largest contact
+radius) within d_a min..d_a max; a part against the outer ring abuts from a diameter (twice its smallest contact radius)
+within D_a min..D_a max. A part that bears on both rings fails: it reaches across the gap and rubs the ring that turns.
+Without a catalogue or without limits the bearing is skipped. Fix: give the shoulder, spacer or cover the abutment diameter
+the maker lists, with a recess where it would reach the other ring.
+
+### `screw_joints`
+
+- Thread engagement of a screw in a tapped part, in screw diameters d, by the part's `material` in the brief:
+  **steel 1.0 d, cast iron 1.3 d, aluminium 2.0 d** (within the ranges of the Bossard manual table under Fasteners below). Another material,
+  or none, is skipped, not passed. A screw whose thread a nut carries needs the nut's engaged height to be at least 0.8 d
+  (ISO 4032 and 4033 heights run from 0.8 d to 0.93 d); no depth rule applies then. A nut that only locks is exempt: a thin
+  nut (designation ISO 4035, DIN 439 or DIN 936), or a nut whose name or brief `role` says jam, lock or thin. A screw threaded into nothing and
+  carrying no nut fails.
+- A hole that a screw passes through without being threaded in it must lie in the ISO 273 clearance range of the thread, from
+  the fine to the coarse series (M3 3.2 to 3.6, M4 4.3 to 4.8, M5 5.3 to 5.8, M6 6.4 to 7.0, M8 8.4 to 10, M10 10.5 to 12, M12 13 to
+  14.5, M16 17 to 18.5, M20 21 to 24, M24 25 to 28, M30 31 to 35; medium series M6 6.6, M8 9, M10 11; the table is in `rules.py`,
+  from the ISO 273 chart of Albany County Fasteners; Machinery's Handbook agrees with the medium series), within 0.05 mm. A
+  hole wider than the screw head is a counterbore and is not judged. Washers are standard parts with their own holes and are
+  left out. Threads without a tabulated size are skipped.
+
+Fix: a longer screw or a deeper hole, a thread insert, or a nut; drill the clamped holes to an ISO 273 clearance.
+
+Materials are named in the brief: `{"pos": "2", "name": "Housing", "material": "cast iron"}`.
 
 ## Design rules
 
@@ -205,11 +329,12 @@ design relies on.
 
 - Clearance holes are about 10% over the nominal diameter (6.6 mm for M6, medium series). A tapped hole in a blind boss has
   the thread, then runout, then the drill point: allow depth for all.
-- Thread engagement of a screw in a tapped hole, as a rule of thumb: about 1 x d in steel, 1.25 to 1.5 x d in cast iron,
-  at least 2 x d in aluminium for screws of grade 8.8 and above (or a thread insert), and more in plastics. Published
-  rules differ (a materials-supplier table gives 1, 1.5 and 2 x d; Tameson's chart gives 1.0 to 1.5, 1.5 to 2.0 and 2.0 to 2.5 x d
-  for steel, cast iron and aluminium), and VDI 2230 (Bossard calculator) derives it from the strengths: use the longer value
-  when unsure.
+- Thread engagement of a screw in a tapped hole: the Bossard "Manual of Fastening Technology" (8th ed., Table 2.3, "Minimum
+  screw-in depths in blind hole threads", source Roloff/Matek, printed page 20) gives, by screw strength class, 0.8 to 1.2 x d in
+  steel, 1.3 to 1.5 x d in cast iron, 1.6 to 2.2 x d in cast aluminium alloys and 0.8 to 1.6 x d in wrought ones; 2.5 x d in soft
+  metals and plastics; fine threads need about 25 % more; its VDI 2230 example takes 2 x d for a 10.9 screw in aluminium. Other
+  published rules differ (a materials-supplier table gives 1, 1.5 and 2 x d; Tameson's chart gives 1.0 to 1.5, 1.5 to 2.0 and
+  2.0 to 2.5 x d for steel, cast iron and aluminium): use the longer value when unsure.
 - Use as few screw sizes as the loads allow. Use the same screw for every position of a pattern.
 - Use at least two dowel pins on every split housing or removable cover that must return to the same place; two pins, at
   opposite corners, not three.

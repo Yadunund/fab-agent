@@ -11,10 +11,12 @@ import math
 from build123d import Align, Box, Compound, Cylinder, Pos
 
 sys.path.insert(0, str(Path(__file__).parent))
-from assembly_models import BRIEF, TEXTBOOK_BRIEF, TEXTBOOK_ROWS, shaft_in_housing, textbook_unit   # noqa: E402
+from assembly_models import (ADJUSTED_BRIEF, ADJUSTED_ROWS, BRIEF, LOCATING_FLOATING_BRIEF, TEXTBOOK_BRIEF,   # noqa: E402
+                             TEXTBOOK_ROWS, ADJUSTED_OUTER_BRIEF, adjusted_pair, adjusted_pair_outer, key_unit, lead_screw_brief, lead_screw_frame,
+                             locating_floating, shaft_in_housing, textbook_unit)
 
 from fab_agent.__main__ import main                     # noqa: E402
-from fab_agent.assembly import brief as briefmod, checks, geometry as g, io, parts   # noqa: E402
+from fab_agent.assembly import brief as briefmod, checks, geometry as g, io, mechanics, parts, rules   # noqa: E402
 from fab_agent.assembly.catalogue import CatalogPart, Catalogue, CatalogueError   # noqa: E402
 from fab_agent.assembly.names import parse_gear, parse_name, parse_thread, pos_matches   # noqa: E402
 
@@ -24,8 +26,9 @@ MIN = (Align.CENTER, Align.CENTER, Align.MIN)
 
 def make_catalogue_db(path: Path) -> Path:
     rows = json.loads(FIXTURE.read_text())["parts"]
-    dims = ["d", "outer", "width", "length", "dk", "k", "s", "d1", "d2", "h", "b"]
-    rows += TEXTBOOK_ROWS
+    dims = ["d", "outer", "width", "length", "dk", "k", "s", "d1", "d2", "h", "b", "cs", "t1", "t2", "groove_width",
+            "shaft_abut_min", "shaft_abut_max", "bore_abut_min", "bore_abut_max", "squeeze_min", "squeeze_max"]
+    rows += TEXTBOOK_ROWS + ADJUSTED_ROWS
     con = sqlite3.connect(path)
     con.execute(f"CREATE TABLE fab_parts (designation TEXT, family TEXT, {', '.join(d + ' REAL' for d in dims)})")
     for r in rows:
@@ -269,10 +272,10 @@ def test_floating_body_fails(good):
 def test_motion_checks(good):
     ctx = checks.Context(good, BRIEF)
     assert checks.check_motions(ctx)[0]["status"] == "pass"
-    lug = Pos(15, 0, -5) * Box(20, 4, 4)
+    lug = Pos(15, 0, -11) * Box(20, 4, 4)
     shaft_with_lug = (good["1 Shaft"] + lug).solids()[0]
     shaft_with_lug.label = "1 Shaft"
-    post = Pos(0, 20, -5) * Box(4, 4, 10)
+    post = Pos(0, 20, -11) * Box(4, 4, 4)
     post.label = "6 Post"
     bodies = {**good, "1 Shaft": shaft_with_lug, "6 Post": post}
     r = checks.check_motions(checks.Context(bodies, BRIEF))[0]
@@ -847,3 +850,530 @@ def test_rotation_steps_are_capped_and_the_arc_is_reported():
     assert r["status"] == "pass" and r["sampling"]["steps"] == g.MAX_ROTATION_STEPS
     assert r["sampling"]["arc_step"] == pytest.approx(2 * math.pi * 1000 / 720, rel=0.01)
     assert "sampled every" in r["message"]
+
+
+# machine-design rules --------------------------------------------------------------------------------------------------
+
+def rule_ids(out, prefix):
+    return [r for r in out["results"] if r["id"].startswith(prefix)]
+
+
+def full_check(solids, brief, cat):
+    return checks.check(as_dict(solids), brief, cat)
+
+
+def rules_check(solids, brief, cat):
+    """Only the machine-design checks, in the shape of `checks.check`."""
+    ctx = ctx_of(solids, brief, cat)
+    results = [r for fn in rules.CHECKS for r in fn(ctx)]
+    return {"clean": all(r["status"] != "fail" for r in results), "results": results}
+
+
+def with_arrangement(brief, **arrangement):
+    out = json.loads(json.dumps(brief))
+    out["arrangements"] = [{"axis": "shaft", **arrangement}]
+    return out
+
+
+def test_new_catalogue_dimensions_are_read(catalogue):
+    row = catalogue.lookup("6204")
+    assert (row.dims["shaft_abut_min"], row.dims["shaft_abut_max"], row.dims["bore_abut_max"]) == (25, 26.5, 42)
+    assert "bore_abut_min" not in row.dims
+    assert catalogue.lookup("KEY 6x6x16").dims["t1"] == 3.5
+    assert catalogue.lookup("ORING 20x2").dims["squeeze_max"] == 30
+
+
+def test_brief_arrangements_are_validated(tmp_path):
+    p = tmp_path / "brief.json"
+    p.write_text(json.dumps({**TEXTBOOK_BRIEF, "arrangements": [{"axis": "nope", "type": "cross_located"}]}))
+    with pytest.raises(briefmod.BriefError) as err:
+        briefmod.load_brief(p)
+    assert "arrangement" in str(err.value) and "axes" in str(err.value)
+    p.write_text(json.dumps({**TEXTBOOK_BRIEF, "arrangements": [{"axis": "shaft", "type": "thrust"}]}))
+    with pytest.raises(briefmod.BriefError) as err:
+        briefmod.load_brief(p)
+    assert "direction" in str(err.value)
+    p.write_text(json.dumps({**TEXTBOOK_BRIEF, "arrangements": [{"axis": "shaft", "type": "sideways"}]}))
+    with pytest.raises(briefmod.BriefError):
+        briefmod.load_brief(p)
+
+
+def test_textbook_unit_passes_every_design_rule(catalogue):
+    out = rules_check(textbook_unit(), TEXTBOOK_BRIEF, catalogue)
+    for prefix in ("double_fits", "unintended_motion", "required_motion", "bearing_support", "seats:", "abutments",
+                   "screw_joints"):
+        found = rule_ids(out, prefix)
+        assert found and all(r["status"] == "pass" for r in found), (prefix, found)
+    assert {r["id"] for r in rule_ids(out, "seats:")} == {"seats:seal:6 Radial shaft seal [SEAL 20x35x7]",
+                                                        "seats:key:8 Parallel key [KEY 6x6x16]",
+                                                        "seats:ring:9 Retaining ring [RING 18x1.2]"}
+    assert len(rule_ids(out, "screw_joints")) == 2                    # one result per screw position
+    play = rule_ids(out, "unintended_motion")[0]["message"]
+    assert "free motions meet a stop" in play and "0 free motions" not in play    # play in the clearance holes, not loose
+
+
+def test_cross_located_unit_fails_the_locating_floating_intent(catalogue):
+    out = rules_check(textbook_unit(), with_arrangement(TEXTBOOK_BRIEF, type="locating_floating"), catalogue)
+    r = rule_ids(out, "bearing_support")[0]
+    assert r["status"] == "fail" and "exactly one bearing must hold both axial directions; 0 do" in r["message"]
+    assert "holds -" in r["message"] and "holds +" in r["message"] and r["hint"]
+    assert set(r["bodies"]) == {"5.1 Deep groove ball bearing [6204]", "5.2 Deep groove ball bearing [6204]"}
+
+
+def test_locating_floating_shaft_is_clean(catalogue):
+    out = full_check(locating_floating(), LOCATING_FLOATING_BRIEF, catalogue)
+    assert out["clean"], [r for r in out["results"] if r["status"] != "pass"]
+    assert out["counts"]["skip"] == 0
+    r = rule_ids(out, "bearing_support")[0]
+    assert "5.2 Deep groove ball bearing [6204]': holds +-" in r["message"] and "5.1 Deep groove ball bearing [6204]': holds nothing" in r["message"]
+    assert next(r for r in rule_ids(out, "unintended_motion"))["status"] == "pass"
+
+
+def test_clamped_floating_outer_ring_is_a_double_fit_and_a_second_locating_bearing(catalogue):
+    out = rules_check(locating_floating(clamped=True), LOCATING_FLOATING_BRIEF, catalogue)
+    double = [r for r in rule_ids(out, "double_fits") if r["status"] == "fail"]
+    assert [r["id"] for r in double] == ["double_fits:1 Shaft"]
+    assert "-z" in double[0]["message"] and "5.1 Deep groove ball bearing" in double[0]["message"] and double[0]["hint"]
+    r = rule_ids(out, "bearing_support")[0]
+    assert r["status"] == "fail" and "must float" in r["message"] and "5.1 Deep groove ball bearing [6204]" in r["bodies"]
+    assert not out["clean"]
+
+
+def test_adjusted_pair_with_shims_is_clean_and_the_intent_decides(catalogue):
+    out = full_check(adjusted_pair(), ADJUSTED_BRIEF, catalogue)
+    assert out["clean"], [r for r in out["results"] if r["status"] == "fail"]
+    assert rule_ids(out, "bearing_support")[0]["status"] == "pass"
+    assert rule_ids(out, "seats:shaft_nut")[0]["status"] == "pass"
+    # the adjusting element may sit on either side: the same pair declared adjusted_X passes too
+    x = rules_check(adjusted_pair(), with_arrangement(ADJUSTED_BRIEF, type="adjusted_X"), catalogue)
+    assert rule_ids(x, "bearing_support")[0]["status"] == "pass"
+    # and as a plain cross-located pair it needs none
+    assert rule_ids(rules_check(adjusted_pair(), with_arrangement(ADJUSTED_BRIEF, type="cross_located"), catalogue),
+                    "bearing_support")[0]["status"] == "pass"
+
+
+@pytest.mark.parametrize("arrangement", ["adjusted_O", "adjusted_X"])
+def test_adjusting_ring_on_the_housing_side_adjusts_either_declaration(catalogue, arrangement):
+    brief = with_arrangement(ADJUSTED_OUTER_BRIEF, type=arrangement)
+    r = rules.check_bearing_support(ctx_of(adjusted_pair_outer(), brief, catalogue))[0]
+    assert r["status"] == "pass", r
+
+
+def test_adjusted_pair_without_any_adjusting_element_fails(catalogue):
+    r = rules.check_bearing_support(ctx_of(adjusted_pair_outer(adjuster=False),
+                                           {**ADJUSTED_OUTER_BRIEF, "parts": [
+                                               {"pos": "6", "name": "Distance tube"} if p["pos"] == "6" else p
+                                               for p in ADJUSTED_OUTER_BRIEF["parts"]]}, catalogue))[0]
+    assert r["status"] == "fail" and "adjusting element" in r["message"] and r["hint"]
+    r = rule_ids(rules_check(textbook_unit(), with_arrangement(TEXTBOOK_BRIEF, type="adjusted_O"), catalogue),
+                 "bearing_support")[0]
+    assert r["status"] == "fail" and "adjusting element" in r["message"]
+
+
+def test_a_pair_of_bearings_next_to_each_other_is_the_locating_position(catalogue):
+    # the pair holds +z with one bearing and -z with the other, against one housing rib; nothing else holds an axis direction
+    pair = rules_check(adjusted_pair(), with_arrangement(ADJUSTED_BRIEF, type="locating_floating"), catalogue)
+    r = rule_ids(pair, "bearing_support")[0]
+    assert r["status"] == "pass", r
+    # the same two bearings 16 mm apart with nothing between them are cross-located, not one locating position
+    far = rules_check(textbook_unit(), with_arrangement(TEXTBOOK_BRIEF, type="locating_floating"), catalogue)
+    assert rule_ids(far, "bearing_support")[0]["status"] == "fail"
+
+
+def test_shaft_nut_needs_its_lock_washer(catalogue):
+    brief = json.loads(json.dumps(ADJUSTED_BRIEF))
+    brief["parts"] = [p for p in brief["parts"] if p["pos"] != "7"]
+    out = rules_check(adjusted_pair(lock_washer=False), brief, catalogue)
+    r = rule_ids(out, "seats:shaft_nut")[0]
+    assert r["status"] == "fail" and "lock washer" in r["message"] and r["bodies"] == ["8 Shaft nut [NUT M20]"]
+
+
+def _nut_brief(pos7: dict | None, **nut):
+    brief = json.loads(json.dumps(ADJUSTED_BRIEF))
+    brief["parts"] = [p for p in brief["parts"] if p["pos"] != "7"] + ([pos7] if pos7 else [])
+    for p in brief["parts"]:
+        if p["pos"] == "8":
+            p.update(nut)
+    return brief
+
+
+def _nut_result(solids, brief, catalogue):
+    return rule_ids(rules_check(solids, brief, catalogue), "seats:shaft_nut")[0]
+
+
+def test_a_plain_washer_does_not_lock_a_shaft_nut(catalogue):
+    r = _nut_result(adjusted_pair(lock="plain"), _nut_brief({"pos": "7", "name": "Washer", "custom": True}), catalogue)
+    assert r["status"] == "fail" and "not locked" in r["message"]
+    assert "lock or jam nut" in r["hint"] and "locking: true" in r["hint"]
+
+
+def test_a_shaft_nut_is_locked_by_a_lock_nut_or_a_declaration(catalogue):
+    jam = _nut_result(adjusted_pair(lock="jam"), _nut_brief({"pos": "7", "name": "Jam nut", "custom": True}), catalogue)
+    assert jam["status"] == "pass" and "lock nut" in jam["message"]
+    declared = _nut_result(adjusted_pair(lock="none"), _nut_brief(None, locking=True), catalogue)
+    assert declared["status"] == "pass" and "declared" in declared["message"]
+    assert _nut_result(adjusted_pair(lock="none"), _nut_brief(None), catalogue)["status"] == "fail"
+
+
+def test_lock_washer_is_recognised_by_name_or_designation(catalogue):
+    by_name = adjusted_pair(lock="plain")
+    named_lock = [b for b in by_name]
+    for b in named_lock:
+        if b.label == "7 Washer":
+            b.label = "7 Tab washer"
+    r = _nut_result(named_lock, _nut_brief({"pos": "7", "name": "Tab washer", "custom": True}), catalogue)
+    assert r["status"] == "pass" and "lock washer" in r["message"]
+    assert _nut_result(adjusted_pair(), ADJUSTED_BRIEF, catalogue)["status"] == "pass"       # MB WASHER 20
+
+
+def test_thrust_arrangement(catalogue):
+    up = rules_check(textbook_unit(), with_arrangement(TEXTBOOK_BRIEF, type="thrust", direction=[0, 0, 1]), catalogue)
+    assert rule_ids(up, "bearing_support")[0]["status"] == "pass"
+    both = rules_check(locating_floating(), with_arrangement(LOCATING_FLOATING_BRIEF, type="thrust", direction=[0, 0, 1]),
+                      catalogue)
+    r = rule_ids(both, "bearing_support")[0]
+    assert r["status"] == "fail" and "also holds the opposite direction" in r["message"]
+
+
+def test_bearings_without_a_declared_arrangement_are_skipped(catalogue):
+    brief = {k: v for k, v in TEXTBOOK_BRIEF.items() if k != "arrangements"}
+    r = rule_ids(rules_check(textbook_unit(), brief, catalogue), "bearing_support")[0]
+    assert r["status"] == "skip" and "declare" in r["hint"]
+
+
+def test_hub_without_an_axial_stop_is_loose(catalogue):
+    solids = textbook_unit(ring=False)
+    brief = json.loads(json.dumps(TEXTBOOK_BRIEF))
+    brief["parts"] = [p for p in brief["parts"] if p["pos"] != "9"]
+    brief["axes"][0]["members"] = ["1", "7", "8"]
+    r = [x for x in rules.check_unintended_motion(ctx_of(solids, brief, catalogue)) if x["status"] == "fail"]
+    assert [x["id"] for x in r] == ["unintended_motion:7 Hub"]
+    assert r[0]["bodies"] == ["7 Hub"] and "2 mm of travel meets nothing" in r[0]["message"] and r[0]["hint"]
+
+
+def test_probe_limit_is_reported_not_passed(catalogue, monkeypatch):
+    monkeypatch.setattr(rules, "MAX_PROBES", 1)
+    out = rules.check_unintended_motion(ctx_of(textbook_unit(), TEXTBOOK_BRIEF, catalogue))
+    skip = [r for r in out if r["id"] == "unintended_motion"]
+    assert len(skip) == 1 and skip[0]["status"] == "skip", out
+    assert "were not probed" in skip[0]["message"] and "the limit is 4 probes" in skip[0]["message"] and skip[0]["hint"]
+    assert not any(r["status"] == "pass" and r["id"] == "unintended_motion" for r in out)
+
+
+def test_play_in_a_clearance_hole_is_not_loose(catalogue):
+    ctx = ctx_of(textbook_unit(), TEXTBOOK_BRIEF, catalogue)
+    system = checks_motion_system(ctx)
+    covers = [m for m in system.free_motions() if m.bodies[0] in ("3 Closed cover",)]
+    assert covers                                   # the cover has free motions (sideways, 0.3 mm of hole clearance) ...
+    from fab_agent.assembly import motion
+    ignore = checks.overlap_allowed(ctx)
+    assert all(motion.probe(system, m, ignore)[0] == "play" for m in covers)     # ... and each meets the screws
+
+
+def checks_motion_system(ctx):
+    from fab_agent.assembly import motion
+    return motion.System(ctx, mechanics.mechanics(ctx))
+
+
+def test_required_motion_fails_when_the_rotation_is_blocked():
+    bodies = [named(Cylinder(10, 40, align=MIN) - Pos(8.5, 0, 5) * Box(4, 6, 30, align=MIN), "1 Shaft"),
+              named(Pos(0, 0, 5) * Box(40, 40, 30, align=MIN) - Pos(0, 0, 4) * Cylinder(10, 32, align=MIN)
+                    - Pos(10.5, 0, 4) * Box(5, 6, 32, align=MIN), "2 Housing"),
+              named(Pos(9.5, 0, 10) * Box(6, 6, 20, align=MIN), "3 Parallel key")]
+    brief = {"parts": [{"pos": "1", "name": "Shaft"}, {"pos": "2", "name": "Housing"},
+                       {"pos": "3", "name": "Parallel key", "custom": True}], "housings": ["2"],
+             "axes": [{"name": "a", "point": [0, 0, 0], "direction": [0, 0, 1], "members": ["1"]}],
+             "motions": [{"name": "turn", "type": "rotate", "axis": "a"}]}
+    r = rules.check_unintended_motion(ctx_of(bodies, brief))
+    blocked = next(x for x in r if x["id"] == "required_motion:turn")
+    assert blocked["status"] == "fail" and "blocked" in blocked["message"] and "3 Parallel key" in blocked["bodies"]
+    free = {**brief, "motions": []}
+    assert not any(x["id"].startswith("required_motion") for x in rules.check_unintended_motion(ctx_of(bodies, free)))
+
+
+def test_lead_screw_nut_is_coupled_by_the_lead():
+    ok = rules.check_unintended_motion(ctx_of(lead_screw_frame(), lead_screw_brief()))
+    assert [r["status"] for r in ok] == ["pass", "pass"]               # turning the screw moves the nut: no free motion
+    travel = rules.check_unintended_motion(ctx_of(lead_screw_frame(), lead_screw_brief(translate=True)))
+    assert travel[0]["id"] == "required_motion:travel" and travel[0]["status"] == "pass"
+    ctx = ctx_of(lead_screw_frame(), lead_screw_brief())
+    assert [lead for _, lead in mechanics.mechanics(ctx).helical()] == [4.0]
+    rod = rules.check_unintended_motion(ctx_of(lead_screw_frame(thread=False), lead_screw_brief(thread=False)))
+    assert any(r["status"] == "fail" and r["bodies"] == ["3 Carriage"] for r in rod)    # without the thread the carriage slides
+    loose = rules.check_unintended_motion(ctx_of(lead_screw_frame(collars=False), lead_screw_brief()))
+    assert any(r["status"] == "fail" and "2 Lead screw [Tr 20x4]" in r["bodies"] for r in loose)
+
+
+def test_motions_without_a_housing_are_skipped():
+    r = rules.check_unintended_motion(ctx_of(lead_screw_frame(), {**lead_screw_brief(), "housings": []}))
+    assert r[0]["status"] == "skip"
+
+
+def stepped_block(notch: bool):
+    base = Box(60, 40, 10, align=MIN) + Pos(-20, 0, 10) * Box(20, 40, 5, align=MIN)
+    base = base.solids()[0]
+    block = Pos(0, 0, 10) * Box(40, 40, 20, align=MIN)
+    if notch:
+        block = block - Pos(-15, 0, 10) * Box(10, 40, 5, align=MIN)
+    return [named(Pos(30, 20, 0) * base, "1 Base"), named(Pos(30, 20, 0) * block, "2 Block")]
+
+
+def test_part_on_two_planes_of_one_body_is_a_double_fit():
+    brief = one([{"pos": "1", "name": "Base"}, {"pos": "2", "name": "Block"}], housings=["1"])
+    flat = rules.check_double_fits(ctx_of([named(Pos(30, 20, 0) * Box(60, 40, 10, align=MIN), "1 Base"),
+                                           named(Pos(30, 20, 10) * Box(40, 40, 20, align=MIN), "2 Block")], brief))
+    assert [r["status"] for r in flat] == ["pass"]
+    stepped = rules.check_double_fits(ctx_of(stepped_block(True), brief))
+    assert [r["id"] for r in stepped if r["status"] == "fail"] == ["double_fits:2 Block"]
+    assert "-z" in stepped[0]["message"] and set(stepped[0]["bodies"]) == {"2 Block", "1 Base"}
+
+
+def test_two_stops_of_separate_unjoined_parts_are_not_a_double_fit():
+    # the block rests on two plates that touch nothing else: the pushes on them reach no common body
+    plate1 = named(Pos(-30, 0, 0) * Box(20, 40, 10, align=MIN), "3 Plate")
+    plate2 = named(Pos(30, 0, 0) * Box(20, 40, 10, align=MIN), "4 Plate")
+    block = named(Pos(0, 0, 10) * Box(100, 40, 10, align=MIN), "2 Block")
+    ground = named(Pos(0, 50, 0) * Box(10, 10, 10, align=MIN), "1 Base")
+    brief = one([{"pos": str(i), "name": n} for i, n in ((1, "Base"), (2, "Block"), (3, "Plate"), (4, "Plate"))], housings=["1"])
+    assert rules.check_double_fits(ctx_of([ground, block, plate1, plate2], brief))[0]["status"] == "pass"
+    # joined by a common frame they would be: the plates are the same body then
+    frame = named(Pos(0, 0, -10) * Box(100, 40, 10, align=MIN) + plate1 + plate2, "1 Base")
+    brief2 = one([{"pos": "1", "name": "Base"}, {"pos": "2", "name": "Block"}], housings=["1"])
+    r = rules.check_double_fits(ctx_of([frame, block], brief2))
+    assert r[0]["status"] == "pass"       # one body, one plane: a flat top is not two fits
+
+
+def test_stops_that_end_on_two_separate_ground_parts_are_a_double_fit():
+    # the block is held up by two lids at different heights; the lids are not joined, but both are housing parts
+    block = named((Pos(0, 0, 10) * Box(40, 40, 10, align=MIN) + Pos(20, 0, 20) * Box(20, 40, 5, align=MIN)).solids()[0],
+                  "2 Block")
+    lid_a = named(Pos(0, 0, 20) * Box(20, 40, 5, align=MIN), "3 Lid")
+    lid_b = named(Pos(20, 0, 25) * Box(20, 40, 5, align=MIN), "4 Lid")
+    entries = [{"pos": "2", "name": "Block"}, {"pos": "3", "name": "Lid"}, {"pos": "4", "name": "Lid"}]
+    both = one(entries, housings=["3", "4"])
+    r = [x for x in rules.check_double_fits(ctx_of([block, lid_a, lid_b], both)) if x["status"] == "fail"]
+    assert [x["id"] for x in r] == ["double_fits:2 Block"] and {"3 Lid", "4 Lid"} <= set(r[0]["bodies"]), r
+    # a lid that is not a housing part is a part the block can push: it is no stop
+    one_housing = one(entries, housings=["3"])
+    assert rules.check_double_fits(ctx_of([block, lid_a, lid_b], one_housing))[0]["status"] == "pass"
+
+
+def test_side_wall_is_a_stop_in_its_own_direction_only():
+    base = named(Box(60, 40, 10, align=MIN) + Pos(-30, 0, 10) * Box(2, 40, 10, align=MIN), "1 Base")
+    block = named(Pos(-28, 0, 10) * Box(20, 40, 10, align=MIN), "2 Block")
+    brief = one([{"pos": "1", "name": "Base"}, {"pos": "2", "name": "Block"}], housings=["1"])
+    assert rules.check_double_fits(ctx_of([base, block], brief))[0]["status"] == "pass"     # floor (-z) and wall (-x)
+
+
+def test_two_coaxial_centring_fits_are_a_double_fit():
+    housing = Box(80, 80, 40, align=MIN) - Pos(0, 0, 5) * Cylinder(25, 40, align=MIN)
+    housing = named((housing + Pos(0, 0, 4) * Cylinder(10, 30, align=MIN)).solids()[0], "1 Housing")
+
+    def cover(bore):
+        return named(Pos(0, 0, 20) * Cylinder(25, 8, align=MIN) - Pos(0, 0, 19) * Cylinder(bore, 10, align=MIN), "2 Cover")
+    brief = one([{"pos": "1", "name": "Housing"}, {"pos": "2", "name": "Cover"}], housings=["1"])
+    r = [x for x in rules.check_double_fits(ctx_of([housing, cover(10)], brief)) if x["status"] == "fail"]
+    assert len(r) == 1 and "centred twice" in r[0]["message"] and set(r[0]["bodies"]) == {"2 Cover", "1 Housing"}
+    assert rules.check_double_fits(ctx_of([housing, cover(10.5)], brief))[0]["status"] == "pass"
+
+
+def ring_in_groove(bearing_z: float, ring_z: float, groove: float = 1.5):
+    shaft = named(Cylinder(10, 60, align=MIN) - (Pos(0, 0, 20) * Cylinder(10.1, groove, align=MIN)
+                                                   - Pos(0, 0, 19) * Cylinder(9.25, groove + 2, align=MIN)), "1 Shaft")
+    ring = parts.place(parts.retaining_ring(18.5, 26, 1.2, name="2 Retaining ring [RING 20x1.2]"), (0, 0, ring_z))
+    bearing = parts.place(parts.bearing(20, 47, 14, name="3 Ball bearing [6204]"), (0, 0, bearing_z))
+    brief = one([{"pos": "1", "name": "Shaft"}, {"pos": "2", "name": "Retaining ring", "designation": "RING 20x1.2"},
+                 {"pos": "3", "name": "Ball bearing", "designation": "6204"}])
+    return mechanics.mechanics(ctx_of([shaft, ring, bearing], brief)), brief
+
+
+def ring_bearing_patches(m):
+    return [p for p in m.patches if {p.a, p.b} == {"2 Retaining ring [RING 20x1.2]", "3 Ball bearing [6204]"}]
+
+
+def test_retaining_ring_holds_a_face_across_its_groove_play():
+    m, _ = ring_in_groove(bearing_z=6.0, ring_z=20.3)         # ring on the far wall (z = 21.5), 0.3 mm to the bearing
+    held = ring_bearing_patches(m)
+    assert len(held) == 1 and held[0].gap == pytest.approx(0.3) and m.groove["2 Retaining ring [RING 20x1.2]"][1] == pytest.approx(0.35)
+    assert ring_bearing_patches(ring_in_groove(bearing_z=5.6, ring_z=20.3)[0]) == []      # 0.7 mm: more than the groove play
+    assert ring_bearing_patches(ring_in_groove(bearing_z=6.0, ring_z=20.15)[0]) == []     # ring not on the far wall
+    touching = ring_bearing_patches(ring_in_groove(bearing_z=6.0, ring_z=20.0)[0])         # on the near wall: plain contact
+    assert len(touching) == 1 and touching[0].gap == 0
+
+
+def test_ring_seat_is_the_catalogues_groove(catalogue):
+    ok_bodies, ok_brief = key_unit()
+    shaft = named(Cylinder(10, 60, align=MIN) - (Pos(0, 0, 20) * Cylinder(10.1, 1.2, align=MIN)
+                                                   - Pos(0, 0, 19) * Cylinder(9.25, 3, align=MIN)), "1 Shaft")
+    brief = one([{"pos": "1", "name": "Shaft"}, {"pos": "2", "name": "Retaining ring", "designation": "RING 20x1.2"}])
+    ring = parts.place(parts.retaining_ring(18.5, 26, 1.2, name="2 Retaining ring [RING 20x1.2]"), (0, 0, 20))
+    assert rules.check_seats(ctx_of([shaft, ring], brief, catalogue))[0]["status"] == "pass"
+    wide = named(Cylinder(10, 60, align=MIN) - (Pos(0, 0, 20) * Cylinder(10.1, 2.0, align=MIN)
+                                                  - Pos(0, 0, 19) * Cylinder(9.25, 4, align=MIN)), "1 Shaft")
+    r = rules.check_seats(ctx_of([wide, ring], brief, catalogue))[0]
+    assert r["status"] == "fail" and "2.00 mm wide, the catalogue gives 1.2" in r["message"]
+    small = named(Cylinder(10, 60, align=MIN) - (Pos(0, 0, 20) * Cylinder(10.1, 1.2, align=MIN)
+                                                   - Pos(0, 0, 19) * Cylinder(9.0, 3, align=MIN)), "1 Shaft")
+    ring9 = parts.place(parts.retaining_ring(18.0, 26, 1.2, name="2 Retaining ring [RING 20x1.2]"), (0, 0, 20))
+    r = rules.check_seats(ctx_of([small, ring9], brief, catalogue))[0]
+    assert r["status"] == "fail" and "groove diameter is 18.00, the catalogue gives 18.5" in r["message"]
+    loose = parts.place(parts.retaining_ring(18.5, 26, 1.2, name="2 Retaining ring [RING 20x1.2]"), (0, 0, 30))
+    assert rules.check_seats(ctx_of([shaft, loose], brief, catalogue))[0]["status"] == "fail"
+
+
+@pytest.mark.parametrize("kwargs, expect", [
+    ({}, None),
+    ({"key_len": 16, "hub_z": (12, 24)}, "longer than the hub"),
+    ({"key_b": 8}, "standard section for a 18 mm shaft is 6 x 6"),
+    ({"t1": 4.5}, "shaft keyway is 4.50 mm deep"),
+    ({"t2": 3.5}, "hub keyway is 3.50 mm deep"),
+])
+def test_key_seats(kwargs, expect, catalogue):
+    bodies, brief = key_unit(**kwargs)
+    r = rules.check_seats(ctx_of(bodies, brief, catalogue))[0]
+    if expect is None:
+        assert r["status"] == "pass"
+    else:
+        assert r["status"] == "fail" and expect in r["message"] and r["hint"] and len(r["bodies"]) == 3
+
+
+def test_seal_runs_on_a_shaft_in_a_bore(catalogue):
+    def unit(shaft_r, bore_r):
+        shaft = named(Cylinder(shaft_r, 40, align=MIN), "1 Shaft")
+        housing = named(Box(60, 60, 20, align=MIN) - Pos(0, 0, -1) * Cylinder(bore_r, 22, align=MIN), "2 Housing")
+        seal = parts.place(parts.seal(20, 35, 7, name="3 Radial shaft seal [SEAL 20x35x7]"), (0, 0, 5))
+        brief = one([{"pos": "1", "name": "Shaft"}, {"pos": "2", "name": "Housing"},
+                     {"pos": "3", "name": "Radial shaft seal", "designation": "SEAL 20x35x7"}])
+        return rules.check_seats(ctx_of([shaft, housing, seal], brief, catalogue))[0]
+    assert unit(10, 17.5)["status"] == "pass"
+    r = unit(9.5, 17.5)
+    assert r["status"] == "fail" and "does not run on a shaft" in r["message"]
+    r = unit(10, 18)
+    assert r["status"] == "fail" and "not in a bore" in r["message"]
+
+
+@pytest.mark.parametrize("bore_r, ok", [(10.5, True), (11.5, False), (10.1, False)])
+def test_o_ring_squeeze_is_the_catalogues(bore_r, ok, catalogue):
+    shaft = named(Cylinder(10, 60, align=MIN) - (Pos(0, 0, 20) * Cylinder(10.1, 2.5, align=MIN)
+                                                   - Pos(0, 0, 19) * Cylinder(9.0, 4.5, align=MIN)), "1 Shaft")
+    housing = named(Box(60, 60, 40, align=MIN) - Pos(0, 0, -1) * Cylinder(bore_r, 42, align=MIN), "2 Housing")
+    ring = parts.place(parts.o_ring(18, 2, name="3 O-ring [ORING 18x2]"), (0, 0, 21.25))
+    brief = one([{"pos": "1", "name": "Shaft"}, {"pos": "2", "name": "Housing"},
+                 {"pos": "3", "name": "O-ring", "designation": "ORING 18x2"}])
+    cat = Catalogue([CatalogPart("ORING 18x2", "o_ring", {"d1": 18, "cs": 2, "squeeze_min": 15, "squeeze_max": 30})])
+    r = rules.check_seats(ctx_of([shaft, housing, ring], brief, cat))[0]
+    assert (r["status"] == "pass") == ok, r
+    if not ok:
+        assert "catalogue range is 15 to 30" in r["message"]
+    if bore_r == 10.5:
+        assert "25 %" in r["message"]
+
+
+def test_o_ring_without_a_catalogue_range_is_skipped():
+    ring = parts.o_ring(18, 2, name="3 O-ring")
+    r = rules.check_seats(ctx_of([ring], one([{"pos": "3", "name": "O-ring", "custom": True}])))[0]
+    assert r["status"] == "skip"
+
+
+def shoulder_unit(r_shoulder, plate_hole=None):
+    shaft = Cylinder(10, 40, align=MIN) + Pos(0, 0, 30) * Cylinder(r_shoulder, 6, align=MIN)
+    bodies = [named(shaft.solids()[0], "1 Shaft"), parts.place(parts.bearing(20, 47, 14, name="2 Ball bearing [6204]"), (0, 0, 16))]
+    if plate_hole:
+        plate = Pos(0, 0, 30) * Cylinder(30, 6, align=MIN) - Pos(0, 0, 29) * Cylinder(plate_hole, 8, align=MIN)
+        bodies = [bodies[0] if False else named(Cylinder(10, 40, align=MIN), "1 Shaft"), bodies[1], named(plate, "3 Plate")]
+    brief = one([{"pos": "1", "name": "Shaft"}, {"pos": "2", "name": "Ball bearing", "designation": "6204"}] +
+                ([{"pos": "3", "name": "Plate"}] if plate_hole else []))
+    return bodies, brief
+
+
+@pytest.mark.parametrize("r_shoulder, ok, text", [(12.5, True, ""), (11.0, False, "below the minimum 25"),
+                                                  (14.0, False, "above the maximum 26.5")])
+def test_shoulder_against_the_catalogues_abutment_limits(r_shoulder, ok, text, catalogue):
+    bodies, brief = shoulder_unit(r_shoulder)
+    r = rules.check_abutments(ctx_of(bodies, brief, catalogue))[0]
+    assert (r["status"] == "pass") == ok and text in r["message"], r
+    if not ok:
+        assert "1 Shaft" in r["bodies"] and r["hint"]
+
+
+def test_plate_on_both_rings_and_outer_ring_limits(catalogue):
+    bodies, brief = shoulder_unit(12.5, plate_hole=12)
+    r = rules.check_abutments(ctx_of(bodies, brief, catalogue))[0]
+    assert r["status"] == "fail" and "3 Plate" in r["message"] and "both rings" in r["message"]
+    cat = Catalogue([CatalogPart("6204", "bearing", {"d": 20, "outer": 47, "width": 14, "bore_abut_min": 40, "bore_abut_max": 42})])
+    housing = named(Box(80, 80, 6, align=MIN) - Cylinder(19, 8, align=MIN), "3 Plate")
+    bodies = [parts.place(parts.bearing(20, 47, 14, name="2 Ball bearing [6204]"), (0, 0, 0)), Pos(0, 0, 14) * housing]
+    bodies[1].label = "3 Plate"
+    brief = one([{"pos": "2", "name": "Ball bearing", "designation": "6204"}, {"pos": "3", "name": "Plate"}])
+    r = rules.check_abutments(ctx_of(bodies, brief, cat))[0]
+    assert r["status"] == "fail" and "below the minimum 40" in r["message"]       # the cover abuts from 38 mm
+
+
+def test_abutments_skip_without_limits_or_catalogue(catalogue):
+    bodies, brief = shoulder_unit(12.5)
+    assert rules.check_abutments(ctx_of(bodies, brief))[0]["status"] == "skip"
+    bare = Catalogue([CatalogPart("6204", "bearing", {"d": 20, "outer": 47, "width": 14})])
+    assert rules.check_abutments(ctx_of(bodies, brief, bare))[0]["status"] == "skip"
+
+
+def joint(material, depth=9.0, hole_r=3.3, nut=False, length=17):
+    base = named(Box(40, 40, 30, align=MIN) - Pos(0, 0, 30 - depth) * Cylinder(3, depth + 1, align=MIN), "1 Base")
+    cover = named(Pos(0, 0, 30) * Box(40, 40, 8, align=MIN) - Pos(0, 0, 29) * Cylinder(hole_r, 10, align=MIN), "2 Cover")
+    screw = parts.place(parts.screw(6, length, 10, 6, 5, name="3 Socket head screw [ISO 4762 M6x17]"), (0, 0, 38), (0, 0, -1))
+    brief = one([{"pos": "1", "name": "Base", **({"material": material} if material else {})}, {"pos": "2", "name": "Cover"},
+                 {"pos": "3", "name": "Socket head screw", "designation": "ISO 4762 M6x17"}])
+    return [base, cover, screw], brief
+
+
+@pytest.mark.parametrize("material, ok", [("steel", True), ("cast iron", True), ("aluminium", False), ("Aluminum", False)])
+def test_thread_engagement_follows_the_receiving_material(material, ok):
+    bodies, brief = joint(material)               # 9 mm in an M6 hole: 1.5 d
+    r = rules.check_screw_joints(ctx_of(bodies, brief))[0]
+    assert (r["status"] == "pass") == ok, r
+    if not ok:
+        assert "engaged 9.0 mm" in r["message"] and "2 d = 12.0 mm" in r["message"] and "1 Base" in r["bodies"] and r["hint"]
+
+
+def test_cast_iron_needs_more_than_steel():
+    r = rules.check_screw_joints(ctx_of(*joint("cast iron", depth=7.0, length=15)))[0]       # 7 mm = 1.17 d
+    assert r["status"] == "fail" and "1.3 d = 7.8 mm" in r["message"]
+    assert rules.check_screw_joints(ctx_of(*joint("steel", depth=7.0, length=15)))[0]["status"] == "pass"
+
+
+def test_unknown_or_missing_material_is_skipped_not_passed():
+    r = rules.check_screw_joints(ctx_of(*joint(None)))[0]
+    assert r["status"] == "skip" and "no material" in r["message"]
+    r = rules.check_screw_joints(ctx_of(*joint("PETG")))[0]
+    assert r["status"] == "skip" and "PETG" in r["message"]
+
+
+@pytest.mark.parametrize("hole_r, ok", [(3.15, False), (3.2, True), (3.3, True), (3.5, True), (3.6, False), (6.0, True)])
+def test_clamped_holes_may_be_any_iso_273_series(hole_r, ok):
+    # M6: fine 6.4, medium 6.6, coarse 7.0; a hole wider than the 10 mm head is a counterbore and is not judged
+    r = rules.check_screw_joints(ctx_of(*joint("steel", hole_r=hole_r)))[0]
+    assert (r["status"] == "pass") == ok, r
+    if not ok:
+        assert "ISO 273 clearance series for M6 (fine 6.4, medium 6.6, coarse 7)" in r["message"] and "2 Cover" in r["bodies"]
+
+
+def test_screw_with_neither_thread_nor_nut_fails_and_a_nut_passes():
+    bodies, brief = joint("steel", depth=0.0, length=17)
+    base = named(Box(40, 40, 30, align=MIN) - Pos(0, 0, 14) * Cylinder(3.3, 17, align=MIN), "1 Base")
+    r = rules.check_screw_joints(ctx_of([base, *bodies[1:]], brief))[0]
+    assert r["status"] == "fail" and "no nut" in r["message"]
+    nut = parts.place(parts.nut(6, 5.2, 10, name="4 Hex nut [ISO 4032 M6]"), (0, 0, 21))
+    brief = {**brief, "parts": brief["parts"] + [{"pos": "4", "name": "Hex nut", "designation": "ISO 4032 M6"}]}
+    r = rules.check_screw_joints(ctx_of([base, bodies[1], bodies[2], nut], brief))[0]
+    assert r["status"] == "pass", r
+    short = parts.place(parts.nut(6, 3.0, 10, name="4 Hex nut [ISO 4032 M6]"), (0, 0, 21))
+    r = rules.check_screw_joints(ctx_of([base, bodies[1], bodies[2], short], brief))[0]
+    assert r["status"] == "fail" and "less than 0.8 d" in r["message"]
+    # a nut that only locks is not judged by its height: a thin nut by designation, a jam nut by name or brief role
+    thin = parts.place(parts.nut(6, 3.0, 10, name="4 Thin nut [ISO 4035 M6]"), (0, 0, 21))
+    thin_brief = {**brief, "parts": brief["parts"][:-1] + [{"pos": "4", "name": "Thin nut", "designation": "ISO 4035 M6"}]}
+    assert rules.check_screw_joints(ctx_of([base, bodies[1], bodies[2], thin], thin_brief))[0]["status"] == "pass"
+    role = {**brief, "parts": brief["parts"][:-1] + [{"pos": "4", "name": "Hex nut", "role": "jam nut", "designation": "ISO 4032 M6"}]}
+    assert rules.check_screw_joints(ctx_of([base, bodies[1], bodies[2], short], role))[0]["status"] == "pass"
+    jam = parts.place(parts.nut(6, 3.0, 10, name="4 Jam nut"), (0, 0, 21))
+    jam_brief = {**brief, "parts": brief["parts"][:-1] + [{"pos": "4", "name": "Jam nut", "custom": True}]}
+    assert rules.check_screw_joints(ctx_of([base, bodies[1], bodies[2], jam], jam_brief))[0]["status"] == "pass"
