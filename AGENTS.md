@@ -10,6 +10,7 @@ person talks to you, and the commands here give you the rules, measure your CAD 
 |---|---|
 | a part designed, changed or printed | [skills/design-part/SKILL.md](skills/design-part/SKILL.md) |
 | a multi-part mechanical assembly (shafts, bearings, housings, gears, fasteners) from a written brief | [skills/design-assembly/SKILL.md](skills/design-assembly/SKILL.md) |
+| a simulation asset: a photorealistic, physically accurate MuJoCo model of a real object, built from a Blender script, published sizes and photos | [skills/build-sim-asset/SKILL.md](skills/build-sim-asset/SKILL.md) |
 | a printer added, or help with one whose jobs are refused | [skills/onboard-printer/SKILL.md](skills/onboard-printer/SKILL.md) |
 
 ## Always

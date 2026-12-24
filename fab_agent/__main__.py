@@ -25,6 +25,8 @@
   python -m fab_agent assembly rules | check DIR [--catalog FILE] | query DIR QUERY ...
       multi-part mechanical assemblies: the design rules, the checks of DIR/assembly.py against DIR/brief.json, and
       geometry queries (see fab_agent/assembly/cli.py)
+  python -m fab_agent simasset build|check|render|compare FOLDER ...
+      a Blender script plus facts becomes a MuJoCo asset drawn with Filament (see fab_agent/simasset/cli.py)
   python -m fab_agent make "REQUEST" [--photo FILE ...] [--printer mock|NAME]
       design, slice and check a part from a text request; prints JSON on stdout (status: questions, ready,
       checks_failed or error) and progress on stderr; exits 0 for questions and ready
@@ -56,6 +58,9 @@ def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["assembly"]:
         from fab_agent.assembly import cli
+        return cli.main(argv[1:])
+    if argv[:1] == ["simasset"]:
+        from fab_agent.simasset import cli
         return cli.main(argv[1:])
     ap = argparse.ArgumentParser(prog="fab_agent")
     sub = ap.add_subparsers(dest="cmd", required=True)

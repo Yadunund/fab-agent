@@ -30,6 +30,19 @@ pydantic = ">=2"
 matplotlib = "*"
 pillow = "*"
 
+# Simulation assets: MuJoCo with its Filament renderer (mujoco-studio). Blender is a separate program, found on PATH.
+[feature.simasset.dependencies]
+pytest = "*"
+numpy = "*"
+
+[feature.simasset.pypi-dependencies]
+mujoco = "==4.2.0"
+mujoco-studio = "==4.2.0"
+trimesh = "*"
+scipy = "*"
+opencv-python-headless = "*"
+jsonschema = "*"
+
 [feature.printer.dependencies]
 rust = "*"
 
@@ -40,6 +53,7 @@ CARGO_TARGET_DIR = "$PIXI_PROJECT_ROOT/.tools/cargo-target"
 [environments]
 dev = { features = [], solve-group = "default" }
 cad = { features = ["cad"], solve-group = "default" }
+simasset = { features = ["simasset"] }
 printer = { features = ["printer"], no-default-feature = true }
 
 [tasks]
