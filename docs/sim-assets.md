@@ -64,7 +64,7 @@ the front faces +X. It fills two collections and nothing else:
 
 - `visual`: mesh objects, each with one UV map whose islands do not overlap and lie in 0..1, and exactly one material with exactly
   one Principled BSDF. Materials may be procedural. A custom property `texture_px` sets the texture size (default 2048, at most
-  4096). A name uses letters, digits, `_`, `.` and `-`.
+  4096). A name uses letters, digits, `_`, `.` and `-`. See-through parts: see Transparency.
 - `collision`: a few convex meshes whose lowest point is at z = 0. Meshes that overlap or touch may share inner faces; `check`
   compares only the outer surface of their union with the visual surface.
 - `highres` (optional): `<visual object>__high` is a high-detail twin that the textures are baked from. Without its own material it
@@ -98,6 +98,26 @@ bytes each (12.6 MB at 2048, 50 MB at 4096), three per object plus the Filament 
 
 Textures are written with an own PNG writer (8-bit RGB). `asset.xml` declares the base colour texture `colorspace="sRGB"` and the others
 `linear`; MuJoCo assumes linear for a PNG without a colour-space chunk, so the attribute is always written.
+
+### Transparency
+
+A see-through visual part (a visor, a lens, a window) sets the Principled BSDF's **Alpha** to one constant, `0 < alpha <= 1`; 1 is
+opaque and gives the same output as an asset that never sets it. `build` refuses an Alpha that is linked to a texture or another
+node, or outside the range, and says to unlink it and set the value. The Alpha does not enter the baked layers: while a layer bakes,
+the material of the object and of its bake source is set to alpha 1, because ambient occlusion would come out darkened by it. A
+linked Alpha on a `highres` twin is refused too. Other visual objects with an alpha below 1 do not occlude the ambient occlusion
+bake of the parts under them. The alpha is reported per object (`blender_report.json`, `objects.NAME.alpha`), listed in `build.json`
+under `alpha` for the see-through ones, written to `asset.xml` as `rgba="1 1 1 ALPHA"` on that object's material (next to the rgb,
+normal and orm layers), and carried by the GLB as a material with alpha mode BLEND and the alpha in its base colour factor. The geoms
+carry no colour of their own, which would override the material's alpha.
+
+Filament draws such a part blended over what lies behind it, and keeps the specular highlights of the material's roughness. Limits:
+
+- There is no refraction: what lies behind a thick or curved part is drawn straight, not bent.
+- The part casts a full, opaque shadow whatever its alpha.
+- The material takes one alpha for the whole part; a texture of opacity is not written (the `opacity` layer role exists in MuJoCo, but
+  a constant covers a clear part, and the `rgba` layer role is drawn opaque).
+- Filament orders overlapping see-through parts itself; look at the render when several lie behind one another.
 
 ### Normal maps
 

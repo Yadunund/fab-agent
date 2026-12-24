@@ -1984,3 +1984,190 @@ def test_compare_fits_portrait_and_exif_rotated_photos(built, tmp_path, how):
     out = json.loads(sim("compare", folder, folder / "pairs.json").stdout)
     assert out["size_px"] == [480, 640] and out["reprojection_px"]["max"] < 0.5
     assert out["focal_px"] == pytest.approx(320 / np.tan(np.radians(19)), rel=0.01)
+
+
+# --- see-through parts ------------------------------------------------------------------------------------------
+
+LENS_BUILD = '''
+def build(asset):
+    scene = bpy.context.scene
+    c = {n: bpy.data.collections.new(n) for n in ("visual", "collision", "highres")}
+    for x in c.values():
+        scene.collection.children.link(x)
+    box = _box("box", c["visual"], (0.1, 0.06, 0.04))
+    box["texture_px"] = 64
+    _unwrap(box)
+    box.data.materials.append(_material())
+    _box("box__high", c["highres"], (0.1, 0.06, 0.04), bevel=0.004)
+    lens = _box("lens", c["visual"], (0.1, 0.06, 0.002))
+    lens.location.z = 0.0415
+    bpy.context.view_layer.update()
+    lens["texture_px"] = 64
+    _unwrap(lens)
+    mat = bpy.data.materials.new("clear")
+    mat.use_nodes = True
+    pb = mat.node_tree.nodes["Principled BSDF"]
+    pb.inputs["Base Color"].default_value = (0.55, 0.45, 0.70, 1)
+    pb.inputs["Roughness"].default_value = 0.05
+    __ALPHA__
+    lens.data.materials.append(mat)
+    _box("hull", c["collision"], (0.1, 0.06, 0.0435))
+'''
+
+
+def lens_asset(tmp_path, alpha_code="pb.inputs['Alpha'].default_value = 0.3", name="a"):
+    body = LENS_BUILD.replace("__ALPHA__", alpha_code.replace("\n", "\n    "))
+    return fx.write(tmp_path / name, asset_py=fx.HELPERS + body, size_m={"x": 0.1, "y": 0.06, "z": 0.0435, "source": "test"}, parts=[])
+
+
+@pytest.fixture(scope="module")
+def see_through(tmp_path_factory):
+    if BLENDER_REASON is not None:
+        pytest.skip(f"Blender: {BLENDER_REASON}")
+    folder = lens_asset(tmp_path_factory.mktemp("lens"))
+    build_asset(folder)
+    return folder
+
+
+def test_asset_xml_gives_a_see_through_material_its_alpha_and_an_opaque_one_none(tmp_path):
+    import xml.etree.ElementTree as ET
+    fx.write(tmp_path / "a")
+    asset = json.loads((tmp_path / "a" / "asset.json").read_text())
+    props = {"mass_kg": 0.25, "com_m": [0, 0, 0.02], "inertia_kg_m2": np.diag([1e-4, 2e-4, 2.5e-4]).tolist()}
+    plain = sbuild.asset_xml(asset, box_report(), props)
+    opaque = box_report()
+    opaque["objects"]["box"]["alpha"] = 1.0
+    assert sbuild.asset_xml(asset, opaque, props) == plain and "rgba" not in plain.split("<mesh")[0]
+    clear = box_report()
+    clear["objects"]["box"]["alpha"] = 0.3
+    mat = ET.fromstring(sbuild.asset_xml(asset, clear, props)).find("asset/material")
+    assert [float(x) for x in mat.get("rgba").split()] == [1, 1, 1, 0.3]
+    assert [la.get("role") for la in mat.findall("layer")] == ["rgb", "normal", "orm"]
+    geom = ET.fromstring(sbuild.asset_xml(asset, clear, props)).find(".//geom[@name='v_box']")
+    assert geom.get("rgba") is None  # a geom colour would override the material's alpha
+
+
+@needs_blender
+@pytest.mark.parametrize("code, message", [
+    ("pb.inputs['Alpha'].default_value = 0.0", "greater than 0"),
+    ("pb.inputs['Alpha'].default_value = 4e-7", "greater than 0"),
+    ("pb.inputs['Alpha'].default_value = 1.5", "at most 1"),
+    ("pb.inputs['Alpha'].default_value = -0.2", "greater than 0"),
+    ("n = mat.node_tree.nodes.new('ShaderNodeTexNoise')\nmat.node_tree.links.new(n.outputs['Fac'], pb.inputs['Alpha'])",
+     "unlink it and set the Alpha value"),
+])
+def test_an_alpha_that_is_textured_or_out_of_range_is_refused_with_what_to_do(tmp_path, code, message):
+    folder = lens_asset(tmp_path, code)
+    with pytest.raises(sbuild.BuildError) as err:
+        sbuild.build(folder)
+    assert "lens:" in str(err.value) and message in str(err.value)
+    assert not (folder / "build" / "asset.xml").exists()
+
+
+@needs_blender
+def test_a_see_through_build_reports_and_writes_the_alpha_and_leaves_opaque_parts_alone(see_through):
+    b = see_through / "build"
+    report = json.loads((b / "blender_report.json").read_text())["objects"]
+    assert report["lens"]["alpha"] == pytest.approx(0.3) and report["box"]["alpha"] == 1.0
+    assert json.loads((b / "build.json").read_text())["alpha"] == {"lens": pytest.approx(0.3)}
+    import xml.etree.ElementTree as ET
+    mats = {m.get("name"): m for m in ET.parse(b / "asset.xml").getroot().iter("material")}
+    assert mats["lens_mat"].get("rgba").split()[3] == "0.3" and mats["box_mat"].get("rgba") is None
+
+
+@needs_blender
+def test_a_fully_opaque_build_has_no_alpha_anywhere(built):
+    assert "alpha" not in json.loads((built / "build" / "build.json").read_text())
+    assert 'rgba="1 1 1' not in (built / "build" / "asset.xml").read_text()
+    glb = (built / "build" / "asset.glb").read_bytes()
+    gltf = json.loads(glb[20:20 + struct.unpack("<I", glb[12:16])[0]])
+    assert all(m.get("alphaMode", "OPAQUE") == "OPAQUE" for m in gltf["materials"])
+
+
+@needs_blender
+def test_the_glb_carries_the_alpha_as_a_blended_material(see_through):
+    glb = (see_through / "build" / "asset.glb").read_bytes()
+    gltf = json.loads(glb[20:20 + struct.unpack("<I", glb[12:16])[0]])
+    by_name = {m["name"]: m for m in gltf["materials"]}
+    lens = by_name["lens_baked"]
+    assert lens["alphaMode"] == "BLEND" and lens["pbrMetallicRoughness"]["baseColorFactor"][3] == pytest.approx(0.3, abs=1e-3)
+    assert by_name["box_baked"].get("alphaMode", "OPAQUE") == "OPAQUE"
+
+
+@needs_blender
+def test_the_layers_of_a_see_through_part_are_baked_as_for_an_opaque_one(see_through, tmp_path):
+    from PIL import Image
+    opaque = lens_asset(tmp_path, "pb.inputs['Alpha'].default_value = 1.0", name="opaque")
+    sbuild.run_blender(opaque)
+    for role in ("basecolor", "normal", "orm"):
+        a = np.array(Image.open(see_through / "build" / "textures" / f"lens_{role}.png")).astype(int)
+        b = np.array(Image.open(opaque / "build" / "textures" / f"lens_{role}.png")).astype(int)
+        assert np.abs(a - b).max() <= 1, role  # the lens bakes on itself: no sampling noise, alpha changes nothing
+    base = np.array(Image.open(see_through / "build" / "textures" / "lens_basecolor.png")).astype(float)
+    colour = (0.55, 0.45, 0.70)
+    lin = json.loads((see_through / "build" / "blender_report.json").read_text())["objects"]["lens"]["mean_basecolor_linear"]
+    assert lin == pytest.approx(colour, abs=0.01) and base.mean() > 100  # not black, not mixed with what lies behind
+
+
+@needs_blender
+def test_a_see_through_part_does_not_darken_the_occlusion_of_the_parts_under_it(see_through, tmp_path):
+    from PIL import Image
+    def occlusion(folder):
+        orm = np.array(Image.open(folder / "build" / "textures" / "box_orm.png")).astype(float)
+        return orm[:, :, 0].mean()
+    clearer = lens_asset(tmp_path, "pb.inputs['Alpha'].default_value = 0.9", name="clearer")
+    opaque = lens_asset(tmp_path, "pb.inputs['Alpha'].default_value = 1.0", name="opaque")
+    sbuild.run_blender(clearer)
+    sbuild.run_blender(opaque)
+    assert occlusion(opaque) < occlusion(see_through) - 5  # an opaque lens 1.5 mm above the box does shade it
+    assert occlusion(clearer) == pytest.approx(occlusion(see_through), abs=0.5)
+
+
+@needs_blender
+def test_a_see_through_part_that_bakes_first_still_does_not_darken_the_others(see_through, tmp_path):
+    from PIL import Image
+    first = lens_asset(tmp_path, name="first")
+    script = first / "asset.py"
+    script.write_text(script.read_text().replace('_box("lens"', '_box("a_lens"'))  # objects bake in the order of their names
+    sbuild.run_blender(first)
+    means = [np.array(Image.open(f / "build" / "textures" / "box_orm.png")).astype(float)[:, :, 0].mean() for f in (first, see_through)]
+    assert (first / "build" / "textures" / "a_lens_orm.png").is_file() and means[0] == pytest.approx(means[1], abs=0.5)
+
+
+@needs_blender
+def test_a_textured_alpha_on_a_bake_source_is_refused(tmp_path):
+    folder = lens_asset(tmp_path)
+    script = folder / "asset.py"
+    script.write_text(script.read_text() + """
+    twin = _box("lens__high", c["highres"], (0.1, 0.06, 0.002))
+    twin.location.z = 0.0415
+    own = mat.copy()
+    n = own.node_tree.nodes.new("ShaderNodeTexNoise")
+    own.node_tree.links.new(n.outputs["Fac"], own.node_tree.nodes["Principled BSDF"].inputs["Alpha"])
+    twin.data.materials.append(own)
+""")
+    with pytest.raises(sbuild.BuildError) as err:
+        sbuild.build(folder)
+    assert "lens__high:" in str(err.value) and "unlink it" in str(err.value)
+
+
+@needs_blender
+@needs_sim
+def test_every_check_passes_on_a_see_through_asset(see_through):
+    checks = run_check(see_through)
+    assert {k: v["status"] for k, v in checks.items() if not v["passed"]} == {}
+    assert "textures_lens" in checks and "textures_box" in checks and checks["files_match_manifest"]["passed"]
+
+
+@needs_blender
+@needs_sim
+def test_the_renderer_shows_what_lies_behind_a_see_through_part(see_through, tmp_path):
+    opaque = lens_asset(tmp_path, "pb.inputs['Alpha'].default_value = 1.0", name="opaque")
+    build_asset(opaque)
+    pos, target = (0.0, -0.001, 0.30), (0.0, 0.0, 0.04)
+    shots = {}
+    for name, folder in (("clear", see_through), ("opaque", opaque)):
+        shots[name] = render_to(folder, tmp_path / f"{name}.png", pos, target, 20, size=(160, 120), up=(1, 0, 0)).astype(float)
+    inner = (slice(40, 80), slice(50, 110))
+    # the checker under the lens: its contrast survives only when the lens is see-through
+    assert shots["clear"][inner].std(axis=(0, 1)).mean() > 3 * shots["opaque"][inner].std(axis=(0, 1)).mean()

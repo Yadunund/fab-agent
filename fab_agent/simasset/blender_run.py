@@ -174,6 +174,25 @@ def principled(mat):
     return nodes[0] if len(nodes) == 1 else None
 
 
+def alpha_of(mat) -> float:
+    """The constant Alpha of the material's Principled BSDF (1.0 without one)."""
+    pb = principled(mat)
+    return 1.0 if pb is None else round(float(pb.inputs["Alpha"].default_value), 6)
+
+
+def alpha_problem(name, mat):
+    """Why the Alpha of the material of visual object `name` cannot be used, or None."""
+    sock = principled(mat).inputs["Alpha"]
+    if sock.is_linked:
+        return (f"{name}: the Principled BSDF's Alpha is linked to a texture or another node; a see-through part takes one "
+                "constant: unlink it and set the Alpha value (0 < alpha <= 1)")
+    a = alpha_of(mat)
+    if not math.isfinite(a) or a <= 0 or a > 1:
+        return (f"{name}: Alpha is {a}; it must be greater than 0 and at most 1 (use 1 for an opaque part, and leave a part "
+                "that must not be drawn out of the visual collection)")
+    return None
+
+
 def validate(visual, collision, highres, errors, warnings, report):
     scene_objs = [o.name for o in bpy.context.scene.collection.objects]
     if scene_objs:
@@ -226,6 +245,12 @@ def validate(visual, collision, highres, errors, warnings, report):
             errors.append(f"{o.name}: needs exactly one material, has {len(slots)}")
         elif principled(slots[0].material) is None:
             errors.append(f"{o.name}: the material needs nodes and exactly one Principled BSDF")
+        else:
+            problem = alpha_problem(o.name, slots[0].material)
+            if problem:
+                errors.append(problem)
+            else:
+                report["objects"].setdefault(o.name, {})["alpha"] = alpha_of(slots[0].material)
         if "bake_extrusion" in o:
             ext = o["bake_extrusion"]
             if isinstance(ext, bool) or not isinstance(ext, (int, float)) or not math.isfinite(ext) or ext <= 0:
@@ -242,6 +267,11 @@ def validate(visual, collision, highres, errors, warnings, report):
     for h in highres:
         if h.type == "MESH" and principled(h.active_material) is None and h.active_material is not None:
             warnings.append(f"{h.name}: material without exactly one Principled BSDF: its colour is baked as given")
+        for slot in h.material_slots if h.type == "MESH" else ():
+            pb = principled(slot.material)
+            if pb is not None and pb.inputs["Alpha"].is_linked:
+                errors.append(f"{h.name}: the Alpha of {slot.material.name!r} is linked to a texture or another node, which would "
+                              "darken the baked occlusion: unlink it")
 
 
 def geometry_report(visual, collision, report):
@@ -293,6 +323,23 @@ def emission_of(materials, input_name):
                 nt.links.new(old, out.inputs["Surface"])
 
 
+@contextlib.contextmanager
+def opaque_during_bake(materials):
+    """Set the constant Alpha of the materials to 1: the ambient occlusion bake weights its result by the surface's alpha, so
+    a see-through surface would bake dark. A material may be listed more than once."""
+    saved = []
+    for mat in dict.fromkeys(materials):
+        pb = principled(mat)
+        if pb is not None and not pb.inputs["Alpha"].is_linked:
+            saved.append((pb.inputs["Alpha"], pb.inputs["Alpha"].default_value))
+            pb.inputs["Alpha"].default_value = 1.0
+    try:
+        yield
+    finally:
+        for sock, value in saved:
+            sock.default_value = value
+
+
 AO_SCENE_DIAGONAL = 2.0  # m: Cycles' ambient occlusion reads zero on objects a few centimetres across, so it bakes at this size
 
 
@@ -301,9 +348,9 @@ def ao_scale(target, source) -> float:
 
 
 @contextlib.contextmanager
-def ao_scene(target, source, on_self):
+def ao_scene(target, source, on_self, see_through):
     """Scale the scene up for an AO bake; collision meshes and other bake sources do not occlude; the visual surface
-    does not occlude its own bake source."""
+    does not occlude its own bake source; the other visual objects named in `see_through` do not occlude either."""
     k = ao_scale(target, source)
     saved = []
     for o in bpy.data.objects:
@@ -313,6 +360,8 @@ def ao_scene(target, source, on_self):
         o.scale *= k
         coll = o.users_collection[0].name if o.users_collection else ""
         if coll == "collision" or (coll == "highres" and o is not source):
+            o.hide_render = True
+        elif o is not target and o.name in see_through:
             o.hide_render = True
     if not on_self:
         for f in ("visible_shadow", "visible_diffuse", "visible_glossy", "visible_transmission", "visible_volume_scatter"):
@@ -347,19 +396,21 @@ def bake(target, source, kind, px, extrusion):
     common = dict(margin=MARGIN_PX, margin_type="EXTEND", use_selected_to_active=not on_self, use_clear=True,
                   cage_extrusion=extrusion, max_ray_distance=0.0)
     try:
-        if kind in ("normal", "normal_object"):
-            space = "TANGENT" if kind == "normal" else "OBJECT"
-            bpy.ops.object.bake(type="NORMAL", normal_space=space, normal_r="POS_X", normal_g="POS_Y",
-                                normal_b="POS_Z", **common)
-        elif kind == "ao":
-            with ao_scene(target, source, on_self):
-                bpy.ops.object.bake(type="AO", **{**common, "cage_extrusion": extrusion * ao_scale(target, source)})
-        else:
-            with emission_of([s.material for s in source.material_slots], kind):
-                bpy.ops.object.bake(type="EMIT", **common)
-        data = np.empty(px * px * 4, dtype=np.float32)
-        img.pixels.foreach_get(data)
-        return data.reshape(px, px, 4)[:, :, :3].copy()
+        see_through = {o.name for o in bpy.data.collections["visual"].all_objects if alpha_of(o.active_material) < 1.0}
+        with opaque_during_bake([s.material for s in source.material_slots] + [mat]):
+            if kind in ("normal", "normal_object"):
+                space = "TANGENT" if kind == "normal" else "OBJECT"
+                bpy.ops.object.bake(type="NORMAL", normal_space=space, normal_r="POS_X", normal_g="POS_Y",
+                                    normal_b="POS_Z", **common)
+            elif kind == "ao":
+                with ao_scene(target, source, on_self, see_through):
+                    bpy.ops.object.bake(type="AO", **{**common, "cage_extrusion": extrusion * ao_scale(target, source)})
+            else:
+                with emission_of([s.material for s in source.material_slots], kind):
+                    bpy.ops.object.bake(type="EMIT", **common)
+            data = np.empty(px * px * 4, dtype=np.float32)
+            img.pixels.foreach_get(data)
+            return data.reshape(px, px, 4)[:, :, :3].copy()
     finally:
         nt.nodes.remove(node)
         bpy.data.images.remove(img)
@@ -422,8 +473,10 @@ def export_obj(obj, path, with_uv):
                           export_materials=False, forward_axis="Y", up_axis="Z", global_scale=1.0)
 
 
-def glb_materials(visual, out_dir):
-    """Give each visual object a material that reads the baked PNGs, in the layout the glTF exporter understands."""
+def glb_materials(visual, out_dir, alphas):
+    """Give each visual object a material that reads the baked PNGs, in the layout the glTF exporter understands.
+
+    `alphas` maps an object's name to its constant alpha; below 1 the material is exported with the glTF alpha mode BLEND."""
     group = bpy.data.node_groups.new("glTF Material Output", "ShaderNodeTree")
     group.interface.new_socket(name="Occlusion", in_out="INPUT", socket_type="NodeSocketFloat")
     for o in visual:
@@ -434,6 +487,10 @@ def glb_materials(visual, out_dir):
         out = nt.nodes.new("ShaderNodeOutputMaterial")
         pb = nt.nodes.new("ShaderNodeBsdfPrincipled")
         nt.links.new(pb.outputs["BSDF"], out.inputs["Surface"])
+        alpha = alphas.get(o.name, 1.0)
+        if alpha < 1.0:
+            pb.inputs["Alpha"].default_value = alpha
+            mat.blend_method = "BLEND"  # the glTF exporters of some Blender 4 versions take the alpha mode from this
 
         def tex(role, space):
             node = nt.nodes.new("ShaderNodeTexImage")
@@ -520,7 +577,7 @@ def run(asset_dir: Path, report: dict, finish):
     for o in collision:
         export_obj(o, out_dir / "meshes" / f"{o.name}.obj", False)
 
-    glb_materials(visual, out_dir)
+    glb_materials(visual, out_dir, {o.name: report["objects"][o.name].get("alpha", 1.0) for o in visual})
     select_only(*visual)
     bpy.ops.export_scene.gltf(filepath=str(out_dir / "asset.glb"), export_format="GLB", use_selection=True,
                               export_apply=True, export_image_format="AUTO")

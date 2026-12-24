@@ -39,8 +39,10 @@ Size each object's `texture_px` to its visible area: a 4096 px texture costs hun
 
 Write `asset.py` with `build(asset)`: collections `visual`, `collision` and optionally `highres`; metres, Z up, origin at the centre of
 the footprint on the resting surface, front toward +X; one UV map in 0..1 without overlaps; one Principled material per visual object.
-Use real geometry for what the photos show, bevel edges, and procedural or painted materials from the photos. Collision is a few convex
-meshes. Size the model from `asset["size_m"]`, so a changed fact changes the model.
+Use real geometry for what the photos show, bevel edges, and procedural or painted materials from the photos. For a clear part (a
+visor, a lens), set the Principled BSDF's Alpha to one constant between 0 and 1, not textured; the renderer blends it over what lies
+behind it, without refraction and with an opaque shadow (see the docs, Transparency). Collision is a few convex meshes. Size the
+model from `asset["size_m"]`, so a changed fact changes the model.
 
 ## 3. Build and check
 

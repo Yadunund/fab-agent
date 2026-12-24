@@ -161,7 +161,9 @@ def asset_xml(asset: dict, report: dict, props: dict, normal_layer: bool = True)
         for role, space, _ in roles:
             tex.append(f'    <texture name={q(f"{n}_{role}")} type="2d" file={q(f"textures/{n}_{FILE_SUFFIX.get(role, role)}.png")} colorspace="{space}"/>')
         layers = "\n".join(f'      <layer role="{xml_role}" texture={q(f"{n}_{role}")}/>' for role, _, xml_role in roles)
-        mats.append(f'    <material name={q(n + "_mat")}>\n{layers}\n    </material>')
+        alpha = float(report["objects"][n].get("alpha", 1.0))
+        rgba = f' rgba="1 1 1 {alpha:.9g}"' if alpha < 1.0 else ""
+        mats.append(f'    <material name={q(n + "_mat")}{rgba}>\n{layers}\n    </material>')
         meshes.append(f'    <mesh name={q(n)} file={q(f"meshes/{n}.obj")} inertia="shell"/>')
         vgeoms.append(f'      <geom name={q("v_" + n)} type="mesh" mesh={q(n)} material={q(n + "_mat")} '
                       f'contype="0" conaffinity="0" group="0" mass="0"/>')
@@ -225,6 +227,9 @@ def build(folder: Path) -> dict:
     (out / "scene.xml").write_text(stage.scene_xml(asset["name"], float(asset["friction"]["slide"][1])))
     summary = {"name": asset["name"], "mujoco_version": frames["mujoco"], "normal_maps": frames["objects"], "inertia": props, "warnings": report.get("warnings", []) + props.get("warnings", []),
                "objects": sorted(report["objects"]), "collision": sorted(report["collision"]), "device": report.get("device")}
+    see_through = {n: o["alpha"] for n, o in sorted(report["objects"].items()) if o.get("alpha", 1.0) < 1.0}
+    if see_through:
+        summary["alpha"] = see_through
     (out / "build.json").write_text(json.dumps(summary, indent=2))
     (out / "manifest.json").write_text(json.dumps(hash_tree(out), indent=2))
     return summary
