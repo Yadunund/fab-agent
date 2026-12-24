@@ -1,13 +1,15 @@
 """Headless Filament renders (Vulkan) of scene.xml or asset.xml, and the photo comparison. Runs in the simasset environment.
 
   python -m fab_agent.simasset.render FOLDER [--file scene.xml|asset.xml] [--pos X Y Z] [--target X Y Z] [--fov DEG]
-                                      [--up X Y Z] [--size W H] [--out PNG]
-  python -m fab_agent.simasset.render compare FOLDER PAIRS.json [--file ...] [--out PNG] [--final]
+                                      [--up X Y Z] [--size W H] [--light studio|room] [--exposure STOPS] [--out PNG]
+  python -m fab_agent.simasset.render compare FOLDER PAIRS.json [--file ...] [--light ...] [--exposure ...] [--out PNG] [--final]
 
 PAIRS.json: {"photo": "photos/NAME.jpg", "pairs": [{"xyz": [x, y, z], "uv": [u, v], "label": "..."}, ...],
-"mask": [[u, v], ...]} with xyz in the asset frame (metres) and uv in photo pixels, at least six pairs, not all in one
-plane. `mask` is optional: a polygon around the object in the photo, in photo pixels as displayed. The held-out photo is
-fitted only with --final.
+"mask": [[u, v], ...], "focal_px": F} with xyz in the asset frame (metres) and uv in photo pixels, at least six pairs, not all
+in one plane. `focal_px` is optional: the focal length in pixels of the full photo as displayed. When given, only the pose is
+fitted with that focal length, from at least four pairs, and the result says `"focal_given": true`.
+`mask` is optional: a polygon around the object in the photo, in photo pixels as displayed. The held-out photo is fitted only
+with --final.
 
 The reprojection error says how well one camera fits the point pairs. It does not say how realistic the model looks. With a
 mask, compare also reports the silhouette overlap and the colour difference between photo and render; they have no pass mark.
@@ -22,11 +24,12 @@ import datetime
 import math
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 import numpy as np
 
-from fab_agent.simasset import fit, png, stage
+from fab_agent.simasset import envlight, fit, png, stage
 
 MAX_SIZE = (1280, 960)
 DEFAULT_SIZE = (1024, 768)
@@ -66,19 +69,34 @@ REPROJECTION_MEANING = ("reprojection_px measures how well one camera fits the p
                         "the model looks")
 
 
-def add_stage(spec, mujoco) -> None:
-    """Floor, lights and Filament settings, for an asset.xml that has none."""
-    for k, v in stage.TEXT.items():
+def add_stage(spec, mujoco, light: str, exposure: float, env_file: Path) -> None:
+    """Lights and Filament settings of the chosen lighting, replacing those of the model; a floor too, if it has none."""
+    stage.check_mode(light)
+    for lamp in list(spec.lights):
+        spec.delete(lamp)
+    for element in [*spec.texts, *spec.numerics]:
+        if element.name.startswith("filament."):
+            spec.delete(element)
+    for texture in list(spec.textures):
+        if texture.name == stage.ENV_NAME:
+            spec.delete(texture)
+    for k, v in stage.text(light).items():
         spec.add_text(name=k, data=v)
-    for k, v in stage.NUMERIC.items():
+    for k, v in stage.numeric(light, exposure).items():
         spec.add_numeric(name=k, data=[v])
-    material = spec.add_material(name="floor", rgba=list(stage.FLOOR_RGBA))
-    material.roughness, material.metallic = stage.FLOOR_ROUGHNESS, 0.0
-    spec.worldbody.add_geom(name="floor", type=mujoco.mjtGeom.mjGEOM_PLANE, size=[2, 2, 0.05], material="floor")
-    for pos, strength, shadow in stage.LIGHTS:
-        light = spec.worldbody.add_light(pos=list(pos), dir=stage.light_dir(pos))
-        light.type = mujoco.mjtLightType.mjLIGHT_SPOT
-        light.cutoff, light.castshadow, light.diffuse, light.bulbradius = 75, shadow, [strength] * 3, 0.08
+    if not any(g.name == "floor" for g in spec.geoms):
+        material = spec.add_material(name="floor", rgba=list(stage.FLOOR_RGBA))
+        material.roughness, material.metallic = stage.FLOOR_ROUGHNESS, 0.0
+        spec.worldbody.add_geom(name="floor", type=mujoco.mjtGeom.mjGEOM_PLANE, size=[2, 2, 0.05], material="floor")
+    if light == "studio":
+        spec.add_texture(name=stage.ENV_NAME, type=mujoco.mjtTexture.mjTEXTURE_2D, file=str(env_file))
+        image = spec.worldbody.add_light(name=stage.ENV_NAME)
+        image.type, image.texture, image.intensity = mujoco.mjtLightType.mjLIGHT_IMAGE, stage.ENV_NAME, stage.STUDIO_ENV_LUX
+    for pos, strength, candela, shadow in stage.spots(light):
+        spot = spec.worldbody.add_light(pos=list(pos), dir=stage.light_dir(pos))
+        spot.type = mujoco.mjtLightType.mjLIGHT_SPOT
+        spot.cutoff, spot.castshadow, spot.diffuse, spot.bulbradius = stage.SPOT_CUTOFF, shadow, [strength] * 3, stage.BULB_RADIUS
+        spot.intensity = candela
 
 
 def assert_filament(info) -> None:
@@ -90,13 +108,19 @@ def assert_filament(info) -> None:
 class Filament:
     """One Filament context and the model drawn in it. Refuses to run on anything but Filament over Vulkan."""
 
-    def __init__(self, xml: Path):
+    def __init__(self, xml: Path, light: str = stage.DEFAULT_MODE, exposure: float = 0.0):
         mujoco, mjrf, model_scene, renderer = _import_mujoco()
         self.mujoco = mujoco
         spec = mujoco.MjSpec.from_file(str(xml))
-        if not any(True for _ in spec.lights):
-            add_stage(spec, mujoco)
-        self.model = spec.compile()
+        env_file = xml.parent / stage.ENV_TEXTURE
+        with tempfile.TemporaryDirectory() as scratch:
+            if light == "studio" and not env_file.is_file():  # no environment file in the folder: the per-user cache has one
+                try:
+                    env_file = envlight.cached_studio()
+                except OSError:
+                    env_file = envlight.write(Path(scratch) / "studio_env.ktx")
+            add_stage(spec, mujoco, light, exposure, env_file)
+            self.model = spec.compile()
         self.model.vis.map.znear = ZNEAR
         self.data = mujoco.MjData(self.model)
         mujoco.mj_forward(self.model, self.data)
@@ -108,13 +132,18 @@ class Filament:
         info = mujoco._render.MjrRendererInfo()
         context.get_renderer_info(info)
         self.info = {"renderer": info.renderer, "backend": info.backend, "mujoco": mujoco.__version__}
+        self.lighting = {"light": light, "exposure": exposure}
         assert_filament(info)
         self.renderer = renderer.Renderer(context)
         if not type(self.renderer).__module__.startswith("mujoco.rendering.filament"):
             raise RenderError(f"{type(self.renderer).__module__} is not the Filament renderer")
         self.renderer.context.set_clear_color(list(stage.BACKGROUND))
         self.view = renderer.View
-        self.scene = model_scene.ModelScene(context, self.model, self.renderer.scene("asset"))
+        try:
+            self.scene = model_scene.ModelScene(context, self.model, self.renderer.scene("asset"))
+        except RuntimeError as err:
+            raise RenderError(f"Filament cannot load the model's textures or lights; {env_file} or another texture may be damaged: "
+                              f"build the asset again ({err})") from err
 
     def shoot(self, position, target, fovy_deg, size, up=None) -> np.ndarray:
         """RGB uint8 (H, W, 3). `up` defaults to world +Z; a camera with an explicit `up` keeps its roll."""
@@ -293,7 +322,8 @@ def match_numbers(photo: np.ndarray, render: np.ndarray, render_mask: np.ndarray
     return out
 
 
-def compare(folder: Path, pairs_file: Path, xml: Path, out: Path, final: bool = False) -> dict:
+def compare(folder: Path, pairs_file: Path, xml: Path, out: Path, final: bool = False, light: str = stage.DEFAULT_MODE,
+            exposure: float = 0.0) -> dict:
     spec = json.loads(pairs_file.read_text())
     photo_path = (folder / spec["photo"]).resolve()
     held_out = any(p.get("held_out") and (folder / p["file"]).resolve() == photo_path for p in _asset(folder).get("photos", []))
@@ -306,13 +336,15 @@ def compare(folder: Path, pairs_file: Path, xml: Path, out: Path, final: bool = 
     pairs = spec["pairs"]
     xyz = np.array([p["xyz"] for p in pairs], float)
     uv = np.array([p["uv"] for p in pairs], float)
+    if "focal_px" in spec and spec["focal_px"] is None:
+        raise RenderError("focal_px must be a finite number of pixels greater than 0, not null: leave the key out to fit the focal length")
     try:
-        solution = fit.fit(xyz, uv, (pw, ph))
+        solution = fit.fit(xyz, uv, (pw, ph), focal_px=spec.get("focal_px"))
     except fit.FitError as err:
         raise RenderError(f"camera fit failed: {err}") from err
     scale = min(1.0, MAX_SIZE[0] / pw, MAX_SIZE[1] / ph)
     size = (max(1, int(round(pw * scale))), max(1, int(round(ph * scale))))
-    cam = Filament(xml)
+    cam = Filament(xml, light, exposure)
     position = np.array(solution["position"])
     forward = np.array(solution["forward"])
     image = cam.shoot(position, position + forward, solution["fovy_deg"], size, up=solution["up"])
@@ -327,7 +359,7 @@ def compare(folder: Path, pairs_file: Path, xml: Path, out: Path, final: bool = 
     mark(image, proj, (255, 0, 0))
     write_png(out, np.concatenate([left, image], axis=1))
     result = {"photo": spec["photo"], "held_out": held_out, "image": str(out), "size_px": list(size),
-              "renderer": cam.info, "pairs": len(pairs), "focal_px": solution["focal_px"],
+              "renderer": cam.info, "lighting": cam.lighting, "pairs": len(pairs), "focal_px": solution["focal_px"], "focal_given": solution["focal_given"],
               "fovy_deg": solution["fovy_deg"], "camera_position": solution["position"],
               "camera_forward": solution["forward"], "reprojection_px": {k: v for k, v in solution["reprojection_px"].items()},
               "reprojection_meaning": REPROJECTION_MEANING, "match": match, "scale_to_photo": 1 / scale}
@@ -365,6 +397,10 @@ def main(argv: list[str]) -> int:
             p.add_argument("pairs", type=Path)
             p.add_argument("--final", action="store_true", help="allow fitting the held-out photo (once, when the model is finished)")
         p.add_argument("--file", default="scene.xml", help="scene.xml or asset.xml in FOLDER/build")
+        p.add_argument("--light", choices=stage.MODES, default=stage.DEFAULT_MODE,
+                       help="studio: the grey studio environment and two shadow-casting spots; room: MuJoCo's own light")
+        p.add_argument("--exposure", type=stage.exposure_stops, default=0.0,
+                       help="exposure compensation in stops, a finite number (x2 per stop in the linear studio light)")
         p.add_argument("--out", type=Path)
         if name == "render":
             p.add_argument("--pos", type=float, nargs=3)
@@ -394,16 +430,16 @@ def main(argv: list[str]) -> int:
 def _run(a, folder: Path, xml: Path) -> dict:
     if a.cmd == "compare":
         out = (a.out or folder / "build" / "renders" / f"compare_{Path(a.pairs).stem}.png").resolve()
-        return compare(folder, a.pairs.resolve(), xml, out, final=a.final)
+        return compare(folder, a.pairs.resolve(), xml, out, final=a.final, light=a.light, exposure=a.exposure)
     pos, target, fov = default_camera(folder)
     pos = np.array(a.pos) if a.pos else pos
     target = np.array(a.target) if a.target else target
     fov = a.fov or fov
-    cam = Filament(xml)
+    cam = Filament(xml, a.light, a.exposure)
     image = cam.shoot(pos, target, fov, tuple(a.size), up=a.up)
     out = (a.out or folder / "build" / "renders" / "render.png").resolve()
     write_png(out, image)
-    return {"image": str(out), "size_px": list(a.size), "renderer": cam.info, "position": list(map(float, pos)),
+    return {"image": str(out), "size_px": list(a.size), "renderer": cam.info, "lighting": cam.lighting, "position": list(map(float, pos)),
             "target": list(map(float, target)), "fovy_deg": fov}
 
 

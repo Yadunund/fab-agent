@@ -5,7 +5,8 @@
 Reads ASSET_DIR/asset.json and ASSET_DIR/asset.py (which defines `build(asset)`), writes ASSET_DIR/build/ (the contract is in
 docs/sim-assets.md) and `build/blender_report.json`. Exits 0 when the contract holds and 2 when it does not, including when
 any step raises: the traceback is then in the report's `errors`.
-Cycles runs on the CPU with at most FAB_BLENDER_THREADS (default 3, at most 6) threads.
+Cycles runs with at most FAB_BLENDER_THREADS (default 3, at most 6) threads, on the CPU or, with FAB_BLENDER_DEVICE=gpu, on
+the GPU through OptiX or else CUDA. The report's `device` names what was used.
 """
 
 import contextlib
@@ -50,6 +51,34 @@ def threads() -> int:
     except ValueError:
         n = 3
     return max(1, min(6, n))
+
+
+def select_device(scene, wanted: str) -> dict:
+    """Point Cycles at the CPU or at a GPU (OptiX, else CUDA); raises ContractError when `gpu` is asked for and none is there."""
+    if wanted == "cpu":
+        scene.cycles.device = "CPU"
+        return {"requested": "cpu", "type": "CPU", "devices": []}
+    if wanted != "gpu":
+        raise ContractError(f"FAB_BLENDER_DEVICE must be cpu or gpu, not {wanted!r}")
+    prefs = bpy.context.preferences.addons["cycles"].preferences
+    tried = []
+    for kind in ("OPTIX", "CUDA"):
+        try:
+            prefs.compute_device_type = kind
+            prefs.refresh_devices()
+        except (TypeError, RuntimeError) as err:
+            tried.append(f"{kind}: {err}")
+            continue
+        gpus = [d for d in prefs.devices if d.type == kind]
+        if not gpus:
+            tried.append(f"{kind}: no device")
+            continue
+        for d in prefs.devices:
+            d.use = d in gpus
+        scene.cycles.device = "GPU"
+        return {"requested": "gpu", "type": kind, "devices": [d.name for d in gpus]}
+    raise ContractError("FAB_BLENDER_DEVICE=gpu, but Blender finds neither an OptiX nor a CUDA device (" + "; ".join(tried)
+                        + "); use FAB_BLENDER_DEVICE=cpu or leave it unset")
 
 
 def world_vertices(obj) -> np.ndarray:
@@ -437,7 +466,11 @@ def run(asset_dir: Path, report: dict, finish):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = bpy.context.scene
     scene.render.engine = "CYCLES"
-    scene.cycles.device = "CPU"
+    try:
+        report["device"] = select_device(scene, os.environ.get("FAB_BLENDER_DEVICE", "cpu"))
+    except ContractError as err:
+        errors.append(str(err))
+        finish(2)
     scene.cycles.use_denoising = False
     scene.render.threads_mode = "FIXED"
     scene.render.threads = threads()

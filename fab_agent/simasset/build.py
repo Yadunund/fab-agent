@@ -18,7 +18,7 @@ from xml.sax.saxutils import quoteattr
 
 import numpy as np
 
-from fab_agent.simasset import dispatch, meshgeom, schema, stage
+from fab_agent.simasset import dispatch, envlight, meshgeom, schema, stage
 from fab_agent.simasset.meshgeom import about_com, convex_solid, inertia_valid, read_obj, solid  # noqa: F401
 
 BLENDER_RUN = Path(__file__).with_name("blender_run.py")
@@ -65,7 +65,7 @@ def find_blender() -> str:
 
 def _blender_env(home: Path | None) -> dict:
     env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": str(home or tempfile.gettempdir())}
-    for k in ("FAB_BLENDER_THREADS",):
+    for k in ("FAB_BLENDER_THREADS", "FAB_BLENDER_DEVICE"):
         if k in os.environ:
             env[k] = os.environ[k]
     return env
@@ -93,6 +93,8 @@ def _tail(text: str, lines: int = 15) -> str:
 def run_blender(folder: Path) -> dict:
     """Run blender_run.py on the folder; the report of this run, or a BuildError that names what went wrong."""
     blender = find_blender()
+    if os.environ.get("FAB_BLENDER_DEVICE", "cpu") not in ("cpu", "gpu"):
+        raise BuildError(f"FAB_BLENDER_DEVICE must be cpu or gpu, not {os.environ['FAB_BLENDER_DEVICE']!r}")
     out = folder / "build"
     for old in ("meshes", "textures"):
         shutil.rmtree(out / old, ignore_errors=True)
@@ -219,9 +221,10 @@ def build(folder: Path) -> dict:
     out = folder / "build"
     frames = filament_maps(folder, asset_xml(asset, report, props, normal_layer=False))
     (out / "asset.xml").write_text(asset_xml(asset, report, props))
+    envlight.studio_file(out / stage.ENV_TEXTURE)
     (out / "scene.xml").write_text(stage.scene_xml(asset["name"], float(asset["friction"]["slide"][1])))
     summary = {"name": asset["name"], "mujoco_version": frames["mujoco"], "normal_maps": frames["objects"], "inertia": props, "warnings": report.get("warnings", []) + props.get("warnings", []),
-               "objects": sorted(report["objects"]), "collision": sorted(report["collision"])}
+               "objects": sorted(report["objects"]), "collision": sorted(report["collision"]), "device": report.get("device")}
     (out / "build.json").write_text(json.dumps(summary, indent=2))
     (out / "manifest.json").write_text(json.dumps(hash_tree(out), indent=2))
     return summary

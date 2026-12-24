@@ -67,7 +67,8 @@ coordinates and pixel positions in `pairs.json`, and run `compare`. Look at `pho
 reflections, edges. Reprojection error above a few pixels means a wrong point pair or a wrong size: check the pairs first, then the size; a cropped
 photo or lens distortion also raises it, because the camera model is a pinhole without distortion. The reprojection error
 measures how well one camera fits your points, not how realistic the model is: a low value does not mean the render looks like
-the photo. Add a `mask` polygon around the object to `pairs.json` to get the silhouette overlap and the colour difference after
+the photo. When all photos come from one phone, add its focal length in pixels of the full photo as `focal_px` to `pairs.json`: the fit then needs only four
+pairs, and views that are nearly flat-on, which cannot determine it, still fit. Add a `mask` polygon around the object to `pairs.json` to get the silhouette overlap and the colour difference after
 exposure matching; they have no pass mark, so look at them with the picture and report them as they are.
 Change `asset.py`, build, compare again. When the modelling photos agree, run `compare --final` once on the held-out photo and
 report its numbers as they are.

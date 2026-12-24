@@ -17,8 +17,9 @@ One folder per asset, for example `out/sim-assets/NAME/` (keep it out of git: ph
 | `build/textures/<object>_{basecolor,normal,orm}.png` | build | 8-bit RGB PNGs; `normal` is the standard tangent-space map (used by the GLB) |
 | `build/textures/<object>_normal_object.npy` | build | the baked object-space normals, int16 (32767 = 1), in the frame of the OBJ files |
 | `build/textures/<object>_normal_filament.png` | build | the normal map `asset.xml` uses (see Normal maps) |
+| `build/textures/studio_env.ktx` | build | the grey studio environment of the default lighting (see Lighting) |
 | `build/asset.xml` | build | the MuJoCo model: one body with a free joint |
-| `build/scene.xml` | build | `asset.xml` on a floor with lights and Filament settings |
+| `build/scene.xml` | build | `asset.xml` on a floor with the studio lights and Filament settings |
 | `build/asset.glb` | build | the visual meshes with the textures, for viewers |
 | `build/report.json` | check (and `compare --final`) | one entry per check, the overall result, and a record of the held-out photo's use |
 | `build/renders/` | render, compare | pictures |
@@ -78,7 +79,11 @@ the meshes and textures), so a failed build never leaves an earlier result that 
 
 ## Build
 
-`fab simasset build FOLDER` runs Blender with Cycles on the CPU (at most `FAB_BLENDER_THREADS`, default 3, at most 6 threads). Blender
+`fab simasset build FOLDER` runs Blender with Cycles on the CPU (at most `FAB_BLENDER_THREADS`, default 3, at most 6 threads).
+`FAB_BLENDER_DEVICE=gpu` bakes on the GPU instead: OptiX when Blender finds an OptiX device, else CUDA. When neither is there the
+build fails with a message that says so, and the CPU is switched off as a device. The report names the device that was selected. `FAB_BLENDER_DEVICE=cpu` (the default) is the CPU, and
+any other value is refused. `blender_report.json` and `build.json` record the device in `device` (`requested`, `type`, and the
+GPU names). The textures of a GPU and a CPU bake of the same asset differ only by sampling noise. Blender
 is found through `$FAB_BLENDER`, then `blender` on `PATH`; it must be 4.x. It bakes, from the high-detail twin when there is one:
 
 - base colour without lighting, stored as sRGB;
@@ -158,19 +163,25 @@ before it slides gets `not_run`: report it as such.
 
 ## Render and compare
 
-`fab simasset render FOLDER [--file scene.xml|asset.xml] [--pos X Y Z] [--target X Y Z] [--fov DEG] [--up X Y Z] [--size W H] [--out PNG]`
+`fab simasset render FOLDER [--file scene.xml|asset.xml] [--pos X Y Z] [--target X Y Z] [--fov DEG] [--up X Y Z] [--size W H] [--light studio|room] [--exposure STOPS] [--out PNG]`
 renders with Filament over Vulkan, at most 1280x960. It stops with an error unless the renderer reports itself as Filament over Vulkan.
-`--file asset.xml` adds a floor and lights. Keep visible surfaces at least 1 mm above the floor: coplanar surfaces flicker.
+`--file asset.xml` adds a floor; the lights come from `--light` (see Lighting) for either file. Keep visible surfaces at least 1 mm above the floor: coplanar surfaces flicker.
 
-`fab simasset compare FOLDER PAIRS.json [--final]` fits a camera to a photo and renders from it. `PAIRS.json`:
+`fab simasset compare FOLDER PAIRS.json [--file ...] [--light studio|room] [--exposure STOPS] [--final]` fits a camera to a photo and renders from it. `PAIRS.json`:
 
 ```json
 {"photo": "photos/a.jpg", "pairs": [{"xyz": [x, y, z], "uv": [u, v], "label": "front left foot"}],
- "mask": [[u, v], [u, v], [u, v]]}
+ "mask": [[u, v], [u, v], [u, v]], "focal_px": 3100}
 ```
 
 `xyz` is in the asset frame in metres, `uv` in pixels of the photo as displayed (EXIF rotation applied; portrait photos work). At least six
-pairs, not all in one plane. `mask` is optional: a polygon around the object in the photo, in the same pixels. The fit is a pinhole camera with the principal point at the image centre and no lens distortion: pose and focal length by least
+pairs, not all in one plane (four with `focal_px`). `mask` is optional: a polygon around the object in the photo, in the same pixels.
+
+`focal_px` is optional: the focal length in pixels of the full photo as displayed (the same number for a portrait and a landscape
+photo of one camera; a number greater than 0 that makes a vertical field of view between 1 and 170 degrees). Photos taken with one
+phone share a focal length, and views that are nearly flat-on cannot determine it, so give it when you know it. Then only the pose
+is fitted, with that focal length fixed, from at least four pairs not all in one plane, and the result has `"focal_given": true` (it is
+`false` when the focal length was fitted); a `focal_px` that is not a finite number in range is refused. The fit is a pinhole camera with the principal point at the image centre and no lens distortion: pose and focal length by least
 squares. The output is `build/renders/compare_<name>.png` (photo | render, with the photo's points in green and their projections
 in red) and a JSON file next to it with the focal length, camera, the reprojection error in photo pixels and `match`.
 
@@ -185,6 +196,42 @@ matches the render's overall exposure to the photo's; the gain is `exposure_gain
 
 The held-out photo is fitted only with `--final`; without it `compare` refuses. A final run is noted in `build/report.json` under
 `held_out_photo_used`, and a later `check` keeps the note. The next `build` removes the report and with it the note.
+
+## Lighting
+
+`render` and `compare` light the model with the `--light` choice, for `scene.xml` and `asset.xml` alike; `scene.xml` is written with the
+studio lighting.
+
+- `studio` (the default) is neutral: dark grey, grey and white materials keep their colour. It has an image light, a grey
+  room with a large soft box above, a strip light at upper left and a weaker fill panel, and two spots that cast soft
+  shadows. Every light has a physical intensity (spots in candela, the image light in lux), so MuJoCo's built-in warm environment
+  is off. A matt surface of reflectance r that faces up shows about r in linear light: an 18 % patch comes out near sRGB 118
+  and a 90 % patch near 243 without clipping. Surfaces that face sideways get about 0.71 of that, and the bottom the least.
+  The tone mapper is `linear`: values above 1 clip to white, so the strongest highlights of glossy parts lose their detail.
+  PBR Neutral subtracts the reflection of a bright white environment from every colour and darkens dark ones strongly (a
+  reflectance of 4.4 % shows as about 1.5 % in linear light).
+- `room` is MuJoCo's own light: no light has an intensity, so MuJoCo adds its built-in indoor environment, which is warm, and
+  shares the fallback intensities among four spots. Dark neutral materials get a colour cast from it. The tone mapper is PBR Neutral.
+
+`--exposure STOPS` (default 0, a finite number) adds a colour-grading exposure on top of the fixed camera exposure. In the studio
+light, whose tone mapper is linear, +1 stop doubles the linear light in the picture (and clips more of it); in the room light
+the tone mapper is PBR Neutral, so the factor is not 2.
+
+Lighting a model replaces the lights and the `filament.*` settings it has, for `scene.xml` and `asset.xml` alike: `--light` decides
+the lighting, whatever the file holds.
+
+The studio environment is a generated file, `build/textures/studio_env.ktx` (4 MB, deterministic, made by `fab_agent.simasset.envlight`
+with numpy; no download and no file in the repository). It is made once per user, in `$XDG_CACHE_HOME/fab-agent/simasset` (else
+`~/.cache/fab-agent/simasset`), in a file named by a hash of its parameters and of the generator; the SHA-256 of the file is checked
+whenever it is read, and `build` copies it into the folder. Making it takes about 14 s and 150 MB of memory. It is a KTX1 cube map as Filament's `cmgen` writes it: 256 px faces in
+half floats, five levels down to 16 px, each level the environment filtered with a GGX lobe at the roughness Filament
+looks it up with, and in its `sh` key the irradiance as second-order spherical harmonics (cosine-convolved, divided by pi, in the shader's polynomial form).
+Filament reads the levels for reflections and the `sh` for diffuse light. MuJoCo takes the file as a `type="2d"` texture and turns the
+light so that cube +Y is world +Z. A render of a folder that has no such file takes it from the cache.
+
+To change the environment, edit `envlight.studio` (a function from world directions, Z up, to grey radiance) and the
+intensities in `stage.py`; the tests check the neutrality, the 18 % and 90 % patch levels, the orientation of the light on all three
+axes, the top-to-bottom lighting, the roughness of reflections and the SH against a numerical integral.
 
 ## Environments
 

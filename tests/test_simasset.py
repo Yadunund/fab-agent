@@ -20,7 +20,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 import simasset_fixture as fx  # noqa: E402
 
-from fab_agent.simasset import build as sbuild, fit, png, stage  # noqa: E402
+from fab_agent.simasset import build as sbuild, envlight, fit, png, stage  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -209,9 +209,29 @@ def test_scene_xml_has_lights_floor_and_filament_settings():
     import xml.etree.ElementTree as ET
     root = ET.fromstring(stage.scene_xml("x", 0.4))
     assert root.find("include").get("file") == "asset.xml"
-    assert len(list(root.iter("light"))) == len(stage.LIGHTS)
+    lights = list(root.iter("light"))
+    assert len(lights) == 1 + len(stage.STUDIO_LIGHTS)
+    assert [l.get("type") for l in lights].count("image") == 1
+    assert all(float(l.get("intensity")) > 0 for l in lights)  # with any intensity set, MuJoCo's built-in light is off
+    assert sum(l.get("castshadow") == "true" for l in lights if l.get("type") == "spot") >= 2
+    texture = root.find("asset/texture")
+    assert (texture.get("file"), texture.get("name")) == (stage.ENV_TEXTURE, root.find(".//light[@type='image']").get("texture"))
     assert root.find(".//geom[@name='floor']").get("friction").split()[0] == "0.4"
-    assert {t.get("name") for t in root.iter("text")} == set(stage.TEXT)
+    assert {t.get("name") for t in root.iter("text")} == set(stage.text("studio"))
+    assert not [n for n in root.iter("numeric") if "fallback" in n.get("name")]
+
+
+def test_the_room_scene_leaves_every_light_without_an_intensity_and_exposure_is_a_numeric():
+    import xml.etree.ElementTree as ET
+    room = ET.fromstring(stage.scene_xml("x", 0.4, light="room"))
+    assert len(list(room.iter("light"))) == len(stage.ROOM_LIGHTS)
+    assert all(l.get("intensity") is None and l.get("type") == "spot" for l in room.iter("light"))
+    assert room.find("asset/texture") is None
+    assert {n.get("name") for n in room.iter("numeric")} == set(stage.ROOM_NUMERIC)
+    stops = ET.fromstring(stage.scene_xml("x", 0.4, exposure=1.5))
+    assert [n.get("data") for n in stops.iter("numeric") if n.get("name") == "filament.cg.exposure"] == ["1.5"]
+    with pytest.raises(ValueError, match="studio, room"):
+        stage.scene_xml("x", 0.4, light="dark")
 
 
 def test_load_asset_rejects_missing_facts(tmp_path):
@@ -257,6 +277,10 @@ def test_camera_fit_recovers_pose_and_rejects_degenerate_input():
     flat[:, 2] = 0.1
     with pytest.raises(fit.FitError, match="plane"):
         fit.fit(flat, uv, size)
+    holed = uv.copy()
+    holed[3, 1] = np.nan
+    with pytest.raises(fit.FitError, match="finite"):
+        fit.fit(pts, holed, size)
 
 
 def test_importing_fab_agent_needs_neither_mujoco_nor_bpy():
@@ -272,6 +296,136 @@ def test_cli_prints_its_usage():
     assert bad.returncode == 2
 
 
+# --- the studio environment file --------------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def studio_file(tmp_path_factory):
+    return envlight.write(tmp_path_factory.mktemp("env") / "studio_env.ktx")
+
+
+def test_the_environment_file_is_a_small_deterministic_ktx1_cube_map_with_the_sh_key(studio_file, tmp_path):
+    data = studio_file.read_bytes()
+    assert data[:12] == b"\xabKTX 11\xbb\r\n\x1a\n" and len(data) < 5_000_000
+    (endian, gl_type, type_size, gl_format, internal, base_format, width, height, depth, array, faces, levels, kv) = struct.unpack("<13I", data[12:64])
+    assert (endian, gl_type, type_size, gl_format, internal, base_format) == (0x04030201, 0x140B, 2, 0x1908, 0x881A, 0x1908)
+    assert (width, height, depth, array, faces) == (256, 256, 0, 0, 6) and levels == 5 and kv % 4 == 0
+    assert data[64 + 4:64 + 7] == b"sh\x00"
+    offset = 64 + kv
+    for level in range(levels):  # each level: one size word, six faces of 8-byte texels
+        face = struct.unpack("<I", data[offset:offset + 4])[0]
+        assert face == 8 * (256 >> level) ** 2
+        offset += 4 + 6 * face
+    assert offset == len(data)
+    assert envlight.write(tmp_path / "again.ktx").read_bytes() == data
+
+
+def test_the_base_level_holds_the_environment_and_rougher_levels_are_blurrier(studio_file):
+    chain, _ = envlight.read(studio_file)
+    assert [c.shape[1] for c in chain] == [256, 128, 64, 32, 16]
+    assert np.abs(chain[0][..., 0] - chain[0][..., 2]).max() == 0  # grey
+    dirs, omega = envlight.cube_directions(256)
+    exact = envlight.studio(dirs.reshape(-1, 3) @ envlight.CUBE_TO_WORLD.T).reshape(6, 256, 256)
+    assert np.allclose(chain[0][..., 1], exact, rtol=2e-3, atol=1e-3)
+    peaks = [c[..., 1].max() for c in chain]
+    assert all(a > b for a, b in zip(peaks, peaks[1:])) and peaks[-1] > 0.9 * exact.mean()
+    means = []
+    for c in chain:
+        d, w = envlight.cube_directions(c.shape[1])
+        means.append(float((c[..., 1] * w).sum() / (4 * np.pi)))
+    assert max(means) / min(means) < 1.04  # filtering moves light around; it does not make or lose any
+
+
+def test_filtered_levels_follow_the_roughness_to_level_mapping_of_filament():
+    assert [round(envlight.level_roughness(l, 5), 4) for l in range(5)] == [0.0, 0.1340, 0.2929, 0.5, 1.0]
+    for level in range(1, 5):
+        p = envlight.level_roughness(level, 5)
+        assert 4 * p * (2 - p) == pytest.approx(level, abs=1e-6)
+
+
+def test_the_sh_irradiance_agrees_with_a_numerical_integral_of_the_environment(studio_file):
+    """E(n)/pi = integral of L(w) max(0, n.w) dw / pi, summed over a 512 px cube, against the file's nine coefficients."""
+    _, sh = envlight.read(studio_file)
+    assert np.allclose(sh[:, 0], sh[:, 1]) and np.allclose(sh[:, 0], sh[:, 2])
+    dirs, omega = envlight.cube_directions(512)
+    d = dirs.reshape(-1, 3)
+    weight = omega.reshape(-1) * envlight.studio(d @ envlight.CUBE_TO_WORLD.T)
+    normals = np.random.default_rng(3).normal(size=(400, 3))
+    normals /= np.linalg.norm(normals, axis=1, keepdims=True)
+    exact = np.array([(weight * np.maximum(d @ n, 0)).sum() / np.pi for n in normals])
+    from_sh = envlight.evaluate_sh(sh[:, 0], normals)
+    assert np.abs(from_sh - exact).max() < 0.02 * exact.max()
+    assert abs(from_sh.mean() - exact.mean()) < 0.01 * exact.mean()
+
+
+def test_sh_of_simple_environments_have_the_known_irradiance():
+    dirs, _ = envlight.cube_directions(64)
+    sh = envlight.irradiance_sh(np.ones((6, 64, 64)))
+    assert sh == pytest.approx([1, 0, 0, 0, 0, 0, 0, 0, 0], abs=2e-3)  # a uniform radiance of 1 gives E / pi = 1 everywhere
+    sh = envlight.irradiance_sh(1 + dirs[..., 1])  # radiance 1 + y: E / pi = 1 + 2/3 n.y exactly, for any n
+    n = np.array([[0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]])
+    assert envlight.evaluate_sh(sh, n) == pytest.approx([5 / 3, 1 / 3, 1.0], abs=3e-3)
+
+
+@pytest.fixture
+def counting_generator(monkeypatch):
+    """`envlight.write` replaced by a fast stand-in that counts its calls; the cache goes to a fresh XDG_CACHE_HOME."""
+    calls = []
+
+    def fake(path, *args, **kwargs):
+        calls.append(path)
+        path.write_bytes(b"environment %d" % len(calls))
+        return path
+
+    monkeypatch.setattr(envlight, "write", fake)
+    return calls
+
+
+def test_the_studio_environment_is_made_once_per_user_and_copied_from_the_cache(counting_generator, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    first = envlight.studio_file(tmp_path / "a" / "env.ktx")
+    second = envlight.studio_file(tmp_path / "b" / "env.ktx")
+    assert len(counting_generator) == 1 and first.read_bytes() == second.read_bytes() == b"environment 1"
+    cached = list((tmp_path / "cache" / "fab-agent" / "simasset").iterdir())
+    assert sorted(p.suffix for p in cached) == [".ktx", ".sha256"]  # no temporary file is left behind
+    assert envlight.cached_studio().parent == tmp_path / "cache" / "fab-agent" / "simasset"
+    monkeypatch.delenv("XDG_CACHE_HOME")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    assert envlight.cache_dir() == tmp_path / "home" / ".cache" / "fab-agent" / "simasset"
+
+
+def test_a_damaged_or_unverified_cache_file_is_made_again(counting_generator, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    path = envlight.cached_studio()
+    path.write_bytes(b"damaged")  # the stored hash no longer matches
+    assert envlight.studio_file(tmp_path / "x.ktx").read_bytes() == b"environment 2"
+    path.with_name(path.name + ".sha256").unlink()  # a file without its hash is not trusted
+    assert envlight.studio_file(tmp_path / "y.ktx").read_bytes() == b"environment 3"
+    assert envlight.studio_file(tmp_path / "z.ktx").read_bytes() == b"environment 3"
+
+
+def test_the_cache_name_follows_the_parameters_and_the_generator(monkeypatch):
+    base = envlight.generator_key()
+    assert base == envlight.generator_key() and len(base) == 20
+    assert envlight.generator_key(size=128) != base and envlight.generator_key(samples=64) != base
+    monkeypatch.setattr(envlight, "MIN_SIZE", 8)
+    assert envlight.generator_key() != base
+
+
+def test_an_unwritable_cache_falls_back_to_making_the_file_in_place(counting_generator, tmp_path, monkeypatch):
+    blocked = tmp_path / "blocked"
+    blocked.write_text("a file, not a folder")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(blocked))
+    assert envlight.studio_file(tmp_path / "out" / "env.ktx").read_bytes() == b"environment 1"
+
+
+def test_making_the_studio_environment_needs_little_memory(tmp_path):
+    code = ("import sys, tracemalloc; from pathlib import Path; from fab_agent.simasset import envlight; tracemalloc.start(); "
+            "envlight.write(Path(sys.argv[1]) / 'e.ktx'); print(tracemalloc.get_traced_memory()[1])")  # numpy reports to tracemalloc
+    done = subprocess.run([sys.executable, "-c", code, str(tmp_path)], cwd=ROOT, capture_output=True, text=True, check=True)
+    peak = int(done.stdout.split()[-1])
+    assert peak < 200e6, f"{peak / 1e6:.0f} MB of arrays at the peak"
+
+
 # --- Blender ----------------------------------------------------------------------------------------------------
 
 @pytest.fixture(scope="module")
@@ -284,12 +438,44 @@ def built(tmp_path_factory):
 
 
 @needs_blender
+def test_the_build_report_names_the_device_and_an_unknown_device_is_refused(built, tmp_path, monkeypatch):
+    assert json.loads((built / "build" / "blender_report.json").read_text())["device"]["type"] == "CPU"
+    assert json.loads((built / "build" / "build.json").read_text())["device"]["requested"] == "cpu"
+    monkeypatch.setenv("FAB_BLENDER_DEVICE", "tpu")
+    with pytest.raises(sbuild.BuildError, match="cpu or gpu"):
+        sbuild.run_blender(fx.write(tmp_path / "t"))
+
+
+@needs_blender
+def test_a_gpu_bake_agrees_with_a_cpu_bake_within_noise_and_records_the_device(built, tmp_path, monkeypatch):
+    from PIL import Image
+    gpu = fx.write(tmp_path / "gpu")
+    monkeypatch.setenv("FAB_BLENDER_DEVICE", "gpu")
+    try:
+        report = sbuild.run_blender(gpu)
+    except sbuild.BuildError as err:
+        if "neither an OptiX nor a CUDA device" in str(err):
+            pytest.skip("no GPU that Blender can bake on")
+        raise
+    assert report["device"]["type"] in ("OPTIX", "CUDA") and report["device"]["devices"]
+    for name in ("box_basecolor", "box_normal", "box_orm"):
+        a = np.array(Image.open(built / "build" / "textures" / f"{name}.png")).astype(int)
+        b = np.array(Image.open(gpu / "build" / "textures" / f"{name}.png")).astype(int)
+        assert a.shape == b.shape
+        diff = np.abs(a - b)
+        assert diff.mean() < 0.5 and np.percentile(diff, 99.9) <= 8, f"{name}: mean {diff.mean():.3f}, max {diff.max()}"
+
+
+@needs_blender
 def test_build_writes_the_contract_files(built):
     b = built / "build"
     for rel in ("asset.xml", "scene.xml", "asset.glb", "meshes/box.obj", "meshes/box_hull.obj", "build.json", "manifest.json",
                 "textures/box_basecolor.png", "textures/box_normal.png", "textures/box_normal_filament.png",
-                "textures/box_normal_object.npy", "textures/box_orm.png"):
+                "textures/box_normal_object.npy", "textures/box_orm.png", stage.ENV_TEXTURE):
         assert (b / rel).is_file(), rel
+    assert stage.ENV_TEXTURE in json.loads((b / "manifest.json").read_text())
+    assert f'file="{stage.ENV_TEXTURE}"' in (b / "scene.xml").read_text()
+    assert (b / stage.ENV_TEXTURE).stat().st_size < 5_000_000
     for role in ("basecolor", "normal", "normal_filament", "orm"):
         info = png.read_info(b / "textures" / f"box_{role}.png")
         assert (info["width"], info["height"], info["channels"], info["bit_depth"]) == (64, 64, 3, 8)
@@ -553,9 +739,10 @@ def test_a_missing_build_fails_every_check(tmp_path):
 
 # --- rendering --------------------------------------------------------------------------------------------------
 
-def render_to(folder: Path, out: Path, pos, target, fov, size=(320, 240), file="scene.xml", up=None) -> np.ndarray:
+def render_to(folder: Path, out: Path, pos, target, fov, size=(320, 240), file="scene.xml", up=None, light=None) -> np.ndarray:
     from PIL import Image
     extra = ["--up", *up] if up else []
+    extra += ["--light", light] if light else []
     sim("render", folder, "--file", file, "--pos", *pos, "--target", *target, "--fov", fov, "--size", *size, "--out", out, *extra)
     return np.array(Image.open(out).convert("RGB"))
 
@@ -841,7 +1028,8 @@ ref.data.materials.append(grey())
 def test_a_baked_dome_lights_a_flat_plate_like_its_analytic_normals(tmp_path):
     """Baked from a dome and turned into Filament's frame, the map lights a 2-triangle plate like the dome's own normals.
 
-    The reference is a finely divided flat plate whose vertex normals are the dome's analytic normals.
+    The reference is a finely divided flat plate whose vertex normals are the dome's analytic normals. The pictures use the
+    room light, whose directional spots show the normals; the soft studio light hides them.
     """
     size = {"x": 0.1, "y": 0.1, "z": 0.015, "source": "t"}
     mapped = fx.write(tmp_path / "mapped", asset_py=_asset_py(DOME_BAKED), size_m=size)
@@ -871,19 +1059,19 @@ def test_a_baked_dome_lights_a_flat_plate_like_its_analytic_normals(tmp_path):
             dict(pos=(0.02, 0.12, 0.09), target=(0, 0, 0.01), fov=35), dict(pos=(0.0, 0.0, 0.25), target=(0, 0, 0.01), fov=30)]
     errors = []
     for k, cam in enumerate(cams):
-        a = render_to(mapped, tmp_path / f"m{k}.png", size=(480, 360), **cam).astype(float)
-        b = render_to(ref, tmp_path / f"r{k}.png", size=(480, 360), **cam).astype(float)
+        a = render_to(mapped, tmp_path / f"m{k}.png", size=(480, 360), light="room", **cam).astype(float)
+        b = render_to(ref, tmp_path / f"r{k}.png", size=(480, 360), light="room", **cam).astype(float)
         pix = project([(x, y, 0.005) for x in (-0.05, 0.05) for y in (-0.05, 0.05)], size=(480, 360), **cam)
         lo, hi = pix.min(axis=0).astype(int) + 6, pix.max(axis=0).astype(int) - 6
         sl = (slice(lo[1], hi[1]), slice(lo[0], hi[0]))
         errors.append((float(np.abs(a[sl] - b[sl]).mean()), float(np.percentile(np.abs(a[sl] - b[sl]).mean(axis=2), 99))))
-        assert errors[-1][0] < 1.5, errors
+        assert errors[-1][0] < 0.5, errors
     print("dome plate, mean and 99th percentile grey-level difference per camera:", errors)
     plain = tmp_path / "plain"  # the same asset with the standard tangent-space map: not what Filament needs
     shutil.copytree(mapped, plain)
     shutil.copy(plain / "build/textures/plate_normal.png", plain / "build/textures/plate_normal_filament.png")
-    a = render_to(plain, tmp_path / "plain.png", size=(480, 360), **cams[0]).astype(float)
-    b = render_to(ref, tmp_path / "r0.png", size=(480, 360), **cams[0]).astype(float)
+    a = render_to(plain, tmp_path / "plain.png", size=(480, 360), light="room", **cams[0]).astype(float)
+    b = render_to(ref, tmp_path / "r0.png", size=(480, 360), light="room", **cams[0]).astype(float)
     pix = project([(x, y, 0.005) for x in (-0.05, 0.05) for y in (-0.05, 0.05)], size=(480, 360), **cams[0])
     lo, hi = pix.min(axis=0).astype(int) + 6, pix.max(axis=0).astype(int) - 6
     control = float(np.abs(a - b)[lo[1]:hi[1], lo[0]:hi[0]].mean())
@@ -959,6 +1147,37 @@ def test_compare_reports_a_wrong_pair_and_refuses_too_few(built, tmp_path):
 
 @needs_blender
 @needs_sim
+@pytest.mark.parametrize("size", [(640, 480), (480, 640)], ids=["landscape", "portrait"])
+def test_compare_with_a_given_focal_length_fits_the_pose_alone_and_says_so(built, tmp_path, size):
+    folder = tmp_path / "f"
+    shutil.copytree(built, folder)
+    cam = dict(pos=(0.16, -0.17, 0.12), target=(0, 0, 0.02), fov=38, size=size)
+    render_to(folder, folder / "photos" / "view.png", **cam)
+    edit_json("asset.json", lambda a: a["photos"].append({"file": "photos/view.png", "held_out": False, "shows": "a render"}))(folder)
+    pts = box_corners()
+    focal = size[1] / (2 * np.tan(np.radians(19)))  # fov 38 spans the height of the picture
+    pairs = {"photo": "photos/view.png", "pairs": [{"xyz": list(p), "uv": list(map(float, q))} for p, q in zip(pts, project(pts, **cam))]}
+
+    def compare(spec, name="p.json"):
+        (folder / name).write_text(json.dumps(spec))
+        return sim("compare", folder, folder / name, check=False)
+
+    done = compare(pairs)
+    assert done.returncode == 0, done.stderr
+    free = json.loads(done.stdout)
+    assert free["focal_given"] is False
+    given = json.loads(compare({**pairs, "focal_px": focal}).stdout)
+    assert given["focal_given"] is True and given["focal_px"] == pytest.approx(focal) and given["reprojection_px"]["max"] < 0.5
+    assert given["fovy_deg"] == pytest.approx(38.0, abs=0.05)
+    four = json.loads(compare({**pairs, "pairs": [pairs["pairs"][i] for i in (0, 3, 5, 6)], "focal_px": focal}).stdout)
+    assert four["focal_given"] is True and four["reprojection_px"]["max"] < 1.0
+    for bad in (0, -5, "wide", None, 1e9):
+        refused = compare({**pairs, "focal_px": bad})
+        assert refused.returncode == 1 and "focal_px" in refused.stderr, (bad, refused.stderr)
+
+
+@needs_blender
+@needs_sim
 def test_render_uses_filament_and_both_files(built, tmp_path):
     from PIL import Image
     folder = tmp_path / "f"
@@ -969,10 +1188,52 @@ def test_render_uses_filament_and_both_files(built, tmp_path):
     assert scene.shape == (240, 320, 3) and scene.std() > 5
     sim("render", folder, "--file", "asset.xml", "--size", 320, 240, "--out", folder / "asset.png")
     assert np.array(Image.open(folder / "asset.png")).shape == (240, 320, 3)
+    assert out["lighting"] == {"light": "studio", "exposure": 0.0}
+    for light in ("room", "studio"):
+        sim("render", folder, "--file", "asset.xml", "--light", light, "--size", 320, 240, "--out", folder / f"{light}.png")
+    assert not np.array_equal(np.array(Image.open(folder / "room.png")), np.array(Image.open(folder / "studio.png")))
+    wrong = sim("render", folder, "--light", "dark", check=False)
+    assert wrong.returncode == 2 and "studio" in wrong.stderr and "room" in wrong.stderr
     too_big = sim("render", folder, "--size", 1281, 960, check=False)
     assert too_big.returncode == 1 and "exceeds" in too_big.stderr
     missing = sim("render", tmp_path / "nowhere", check=False)
     assert missing.returncode == 1 and "run `fab simasset build" in missing.stderr
+
+
+@needs_blender
+@needs_sim
+def test_exposure_scales_the_picture_and_the_light_option_is_reported(built, tmp_path):
+    from PIL import Image
+    folder = tmp_path / "f"
+    shutil.copytree(built, folder)
+    floor = {}
+    for stops in (0.0, 1.0):
+        out = json.loads(sim("render", folder, "--exposure", stops, "--size", 320, 240, "--out", folder / f"e{stops}.png").stdout)
+        assert out["lighting"] == {"light": "studio", "exposure": stops}
+        floor[stops] = lin(np.array(Image.open(folder / f"e{stops}.png"))[200:230, 10:60].reshape(-1, 3)).mean()
+    assert floor[1.0] / floor[0.0] == pytest.approx(2.0, rel=0.1)  # one stop is a factor of two in linear light
+    room = json.loads(sim("render", folder, "--light", "room", "--size", 320, 240, "--out", folder / "r.png").stdout)
+    assert room["lighting"] == {"light": "room", "exposure": 0.0}
+
+
+@needs_blender
+@needs_sim
+def test_a_damaged_environment_file_is_reported_in_plain_words(built, tmp_path):
+    folder = tmp_path / "f"
+    shutil.copytree(built, folder)
+    (folder / "build" / stage.ENV_TEXTURE).write_bytes(b"junk" * 50)
+    done = sim("render", folder, "--size", 320, 240, "--out", folder / "x.png", check=False)
+    text = done.stdout + done.stderr
+    assert done.returncode != 0 and "may be damaged" in text and "Traceback" not in text, text
+
+
+@pytest.mark.parametrize("bad", ["nan", "inf", "-inf", "NaN", "x"])
+def test_a_non_finite_exposure_is_refused_by_the_command_line_and_by_the_stage(bad, tmp_path):
+    with pytest.raises(ValueError, match="exposure"):
+        stage.numeric("studio", float(bad) if bad != "x" else bad)
+    done = subprocess.run([sys.executable, "-m", "fab_agent.simasset.render", "render", str(tmp_path), "--exposure", bad],
+                          cwd=ROOT, capture_output=True, text=True)
+    assert done.returncode == 2 and "--exposure" in done.stderr
 
 
 @needs_sim
@@ -1272,6 +1533,266 @@ def test_collision_hulls_that_approximate_a_round_body_stay_close_to_it():
     wedge = np.array([(-r, -r, 0), (r, -r, 0), (r, r, 0), (-r, r, 0), (-r, -r, h), (-r, r, h)])
     far = meshgeom.surface_distances([(v, t)], [wedge])
     assert far["visual_to_collision"]["max_m"] > 5e-3 or far["collision_to_visual"]["max_m"] > 5e-3
+
+
+# --- the studio light, rendered -----------------------------------------------------------------------------------
+
+_SHOOT = """
+import json, sys
+from pathlib import Path
+import numpy as np
+from fab_agent.simasset import render, stage
+job = json.load(open(sys.argv[1]))
+if not job["spots"]:
+    stage.STUDIO_LIGHTS = ()
+folder = Path(job["folder"])
+cam = render.Filament(folder / "m.xml", job["light"], job["exposure"])
+for i, c in enumerate(job["cameras"]):
+    np.save(folder / f"shot{i}.npy", cam.shoot(c["pos"], c["target"], job["fov"], job["size"], up=c.get("up")))
+"""
+
+
+def shoot(folder: Path, xml: str, cameras, env=None, light="studio", exposure=0.0, spots=True, size=(96, 96), fov=24.0):
+    """Render `xml` (a model without lights or floor) from the cameras in the stage of `fab simasset render`.
+
+    `env` is the path of the KTX file to use as the studio environment (default: the one `build` writes). Without `spots`,
+    only the image light shines. Returns one uint8 (H, W, 3) picture per camera.
+    """
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "m.xml").write_text(xml)
+    (folder / "textures").mkdir(exist_ok=True)
+    shutil.copy(env, folder / stage.ENV_TEXTURE)
+    job = {"folder": str(folder), "light": light, "exposure": exposure, "spots": spots, "size": list(size), "fov": fov,
+           "cameras": [{"pos": list(map(float, c[0])), "target": list(map(float, c[1])), **({"up": list(c[2])} if len(c) > 2 else {})}
+                       for c in cameras]}
+    (folder / "job.json").write_text(json.dumps(job))
+    done = subprocess.run([*SIM_CMD, "-c", _SHOOT, str(folder / "job.json")], cwd=ROOT, capture_output=True, text=True, timeout=600)
+    if done.returncode != 0:
+        raise AssertionError(done.stderr[-3000:])
+    return [np.load(folder / f"shot{i}.npy") for i in range(len(cameras))]
+
+
+def sphere_disc(size, fov_deg, distance, radius, shrink=0.85):
+    """Boolean mask of the pixels well inside a sphere of `radius` seen from `distance` at the centre of the picture."""
+    f = (size[1] / 2) / np.tan(np.radians(fov_deg) / 2)
+    r = f * np.tan(np.arcsin(radius / distance)) * shrink
+    ys, xs = np.mgrid[0:size[1], 0:size[0]]
+    return (xs + 0.5 - size[0] / 2) ** 2 + (ys + 0.5 - size[1] / 2) ** 2 < r * r
+
+
+def srgb8(linear):
+    x = np.asarray(linear, float)
+    return 255 * np.where(x <= 0.0031308, 12.92 * x, 1.055 * x ** (1 / 2.4) - 0.055)
+
+
+def lin(level):
+    x = np.asarray(level, float) / 255
+    return np.where(x <= 0.04045, x / 12.92, ((x + 0.055) / 1.055) ** 2.4)
+
+
+def spheres_xml(materials, centre=(0.0, 0.0, 0.5), radius=0.05):
+    """A scene of one sphere per material (name, rgba, roughness, metallic), one metre apart along X, each `centre` high."""
+    assets = "".join(f'<material name="{n}" rgba="{c} {c} {c} 1" roughness="{r}" metallic="{m}"/>' for n, c, r, m in materials)
+    geoms = "".join(f'<geom type="sphere" size="{radius}" pos="{centre[0] + i} {centre[1]} {centre[2]}" material="{n}"/>'
+                    for i, (n, *_rest) in enumerate(materials))
+    return f"<mujoco><asset>{assets}</asset><worldbody>{geoms}</worldbody></mujoco>"
+
+
+def around(centre, distance=0.5):
+    """Six cameras at `distance` from `centre` along +X, -X, +Y, -Y, +Z and -Z, looking at it, each with a sensible up."""
+    c = np.array(centre, float)
+    out = []
+    for axis in range(3):
+        for sign in (1, -1):
+            off = np.zeros(3)
+            off[axis] = sign * distance
+            out.append((c + off, c) if axis != 2 else (c + off, c, (1, 0, 0)))
+    return out
+
+
+@needs_sim
+def test_grey_spheres_render_neutral_everywhere_in_the_studio_light(studio_file, tmp_path):
+    materials = [("matt", 0.5, 1.0, 0.0), ("satin", 0.5, 0.45, 0.0), ("metal", 0.5, 0.3, 1.0)]
+    for i, (name, *_rest) in enumerate(materials):
+        centre = (i, 0.0, 0.5)
+        xml = spheres_xml(materials)
+        shots = shoot(tmp_path / name, xml, around(centre), env=studio_file)
+        disc = sphere_disc((96, 96), 24.0, 0.5, 0.05)
+        for k, img in enumerate(shots):
+            spread = img[disc].astype(int).max(axis=1) - img[disc].astype(int).min(axis=1)
+            assert spread.max() <= 2, f"{name} seen from camera {k}: channels differ by {spread.max()} levels"
+            assert img[disc].mean() > 20, f"{name} from camera {k} is black"
+
+
+@needs_sim
+def test_an_18_and_a_90_percent_patch_come_out_at_sensible_levels_and_are_not_clipped(studio_file, tmp_path):
+    reflectances = (0.18, 0.90)
+    materials = "".join(f'<material name="p{k}" rgba="{c} {c} {c} 1" roughness="1" metallic="0"/>'
+                        for k, c in enumerate(srgb8(reflectances) / 255))
+    boxes = "".join(f'<geom type="box" size="0.04 0.04 0.005" pos="{-0.05 + 0.1 * k} 0 0.006" material="p{k}"/>' for k in range(2))
+    xml = f"<mujoco><asset>{materials}</asset><worldbody>{boxes}</worldbody></mujoco>"
+    img, = shoot(tmp_path, xml, [((0.0, -0.01, 0.55), (0.0, 0.0, 0.0))], env=studio_file, size=(160, 80), fov=20.0)
+    f = (80 / 2) / np.tan(np.radians(10.0))
+    patches = []
+    for k in range(2):
+        cx = 80 + (-0.05 + 0.1 * k) * f / 0.55
+        patches.append(img[30:50, int(cx) - 8:int(cx) + 8].reshape(-1, 3))
+    dark, light = patches
+    assert 105 <= dark.mean() <= 135, f"an 18 % patch shows {dark.mean():.0f}, sRGB 118 is its reflectance"
+    assert 232 <= light.mean() <= 252 and light.max() < 255, f"a 90 % patch shows {light.mean():.0f} (max {light.max()})"
+    assert 4.3 < lin(light.mean()) / lin(dark.mean()) < 5.7  # 0.9 / 0.18 = 5
+    assert dark.std() < 6 and light.std() < 6
+
+
+@needs_sim
+def test_the_environment_is_oriented_on_all_three_axes(tmp_path):
+    strength = {(0, 1): 4.0, (0, -1): 1.0, (1, 1): 9.0, (1, -1): 2.0, (2, 1): 16.0, (2, -1): 0.5}  # (axis, sign): radiance
+
+    def lobes(d):
+        out = np.full(d.shape[:-1], 0.02)
+        for (axis, sign), s in strength.items():
+            v = np.zeros(3)
+            v[axis] = sign
+            out = out + s * np.clip((d @ v - 0.7) / 0.3, 0, 1)
+        return out
+
+    env = envlight.write(tmp_path / "asym.ktx", lobes, size=32, samples=64)
+    xml = spheres_xml([("w", 0.9, 1.0, 0.0)])
+    shots = shoot(tmp_path / "s", xml, around((0.0, 0.0, 0.5)), env=env, spots=False)
+    disc = sphere_disc((96, 96), 24.0, 0.5, 0.05, shrink=0.3)  # the pole that faces the camera
+    seen = [lin(img[disc]).mean() for img in shots]
+    keys = [(a, s) for a in range(3) for s in (1, -1)]  # the camera order of `around`
+    order = [k for _, k in sorted(zip(seen, keys))]
+    assert order == sorted(strength, key=strength.get), f"poles lit in the order {order}"
+
+
+def _world_radiance_integral(radiance, normals, rows=720):
+    """E(n) / pi = the integral of radiance(w) max(0, n.w) over the sphere, divided by pi, on a latitude-longitude grid.
+
+    Written without the cube maps or the spherical harmonics of `envlight`; `radiance` takes world directions (..., 3).
+    """
+    lat = (np.arange(rows) + 0.5) / rows * np.pi
+    lon = (np.arange(2 * rows) + 0.5) / rows * np.pi
+    polar, azimuth = np.meshgrid(lat, lon, indexing="ij")
+    w = np.stack([np.sin(polar) * np.cos(azimuth), np.sin(polar) * np.sin(azimuth), np.cos(polar)], axis=-1).reshape(-1, 3)
+    weight = (np.sin(polar) * (np.pi / rows) ** 2).reshape(-1) * radiance(w)
+    return np.array([(weight * np.maximum(w @ n, 0.0)).sum() / np.pi for n in normals])
+
+
+def _visible_normals(position, centre, size, fov, radius, up=(0.0, 0.0, 1.0)):
+    """For every pixel of a picture from `position` looking at a sphere at `centre`: (mask of its inner part, unit normal)."""
+    position, centre = np.asarray(position, float), np.asarray(centre, float)
+    forward = (centre - position) / np.linalg.norm(centre - position)
+    right = np.cross(forward, up)
+    right /= np.linalg.norm(right)
+    up = np.cross(right, forward)
+    f = (size[1] / 2) / np.tan(np.radians(fov) / 2)
+    ys, xs = np.mgrid[0:size[1], 0:size[0]]
+    rays = forward + ((xs + 0.5 - size[0] / 2) / f)[..., None] * right - ((ys + 0.5 - size[1] / 2) / f)[..., None] * up
+    rays /= np.linalg.norm(rays, axis=-1, keepdims=True)
+    offset = position - centre
+    b = rays @ offset
+    disc = b * b - (offset @ offset - radius * radius)
+    hit = disc > 0
+    t = -b - np.sqrt(np.where(hit, disc, 0.0))
+    normal = (position + rays * t[..., None] - centre) / radius
+    return hit & (normal @ -forward > 0.5), normal
+
+
+@needs_sim
+def test_one_off_axis_light_makes_its_highlight_on_a_chrome_sphere_where_the_geometry_puts_it(tmp_path):
+    """A mirrored cube face or a swapped axis moves the highlight: it sits where the reflection law says."""
+    lobe_axis = np.array([0.4, 0.55, 0.73]) / np.linalg.norm([0.4, 0.55, 0.73])
+
+    def lobe(d):
+        return 0.02 + 30 * np.clip((d @ lobe_axis - 0.97) / 0.03, 0, 1)
+
+    env = envlight.write(tmp_path / "lobe.ktx", lobe, size=64, samples=64)
+    size, fov, distance, radius = (128, 128), 24.0, 0.5, 0.05
+    centre = np.array([0.0, 0.0, 0.5])
+    views = [centre + [distance, 0, 0], centre + [0, -distance, 0]]
+    shots = shoot(tmp_path / "s", spheres_xml([("chrome", 0.9, 0.05, 1.0)]), [(v, centre) for v in views], env=env, spots=False,
+                  size=size, fov=fov)
+    f = (size[1] / 2) / np.tan(np.radians(fov) / 2)
+    scale = f * np.tan(np.arcsin(radius / distance))  # pixels per unit of sphere radius at the centre of the picture
+    disc = sphere_disc(size, fov, distance, radius, shrink=0.9)
+    for view, img in zip(views, shots):
+        to_camera = (view - centre) / distance
+        right = np.cross(-to_camera, [0.0, 0.0, 1.0])
+        right /= np.linalg.norm(right)
+        v = lin(img).mean(axis=2)
+        ys, xs = np.nonzero(disc & (v >= np.percentile(v[disc], 97)))
+        seen = np.array([(xs.mean() + 0.5 - size[0] / 2) / scale, -(ys.mean() + 0.5 - size[1] / 2) / scale])
+
+        def expected(axis):  # where the mirror normal that reflects `axis` into the camera shows on the disc
+            n = axis + to_camera
+            n /= np.linalg.norm(n)
+            return np.array([n @ right, n[2]])
+
+        off = {flips: float(np.linalg.norm(expected(lobe_axis * flips) - seen)) for flips in
+               [(a, b, c) for a in (1, -1) for b in (1, -1) for c in (1, -1)]}
+        assert off[(1, 1, 1)] < 0.12, f"the highlight is {off[(1, 1, 1)]:.2f} sphere radii from where the geometry puts it"
+        assert min(d for k, d in off.items() if k != (1, 1, 1)) > 0.25, off
+
+
+@needs_sim
+def test_a_matt_sphere_is_shaded_like_an_independent_irradiance_integral_of_the_environment(tmp_path):
+    """Rendered radiance against E(n) / pi from a brute-force integral of the environment's own function, from five sides."""
+    centre, size, fov, distance, radius = np.array([0.0, 0.0, 0.5]), (128, 128), 24.0, 0.5, 0.05
+    views = [centre + o for o in ([distance, 0, 0], [-distance, 0, 0], [0, distance, 0], [0, -distance, 0], [0, 0, distance])]
+    ups = [(0.0, 0.0, 1.0)] * 4 + [(1.0, 0.0, 0.0)]
+    broad = [(np.array(a) / np.linalg.norm(a), w) for a, w in (((1, 0, 1), 6.0), ((1, 1, 0), 5.0), ((0, -1, 1), 4.0), ((-1, 1, -1), 3.0))]
+
+    def radiance(d):  # the studio and broad lobes on the diagonals, so that every second-order term is large; dim enough not to clip
+        return 0.4 * (envlight.studio(d) + sum(w * np.clip((d @ a - 0.2) / 0.8, 0, 1) ** 2 for a, w in broad))
+
+    env = envlight.write(tmp_path / "rich.ktx", radiance, size=64, samples=64)
+    shots = shoot(tmp_path / "s", spheres_xml([("w", 0.9, 1.0, 0.0)]), [(v, centre, u) for v, u in zip(views, ups)], env=env,
+                  spots=False, size=size, fov=fov)
+    normals, rendered = [], []
+    for view, up, img in zip(views, ups, shots):
+        mask, n = _visible_normals(view, centre, size, fov, radius, up)
+        normals.append(n[mask])
+        rendered.append(lin(img[mask]).mean(axis=1))
+    normals, rendered = np.concatenate(normals), np.concatenate(rendered)
+    assert rendered.max() < 0.97, "the picture clips, which the comparison cannot take"
+    pick = np.random.default_rng(5).choice(len(rendered), 1500, replace=False)
+    truth = _world_radiance_integral(radiance, normals[pick])
+    design = np.stack([truth, np.ones_like(truth)], axis=1)
+    (gain, offset), *_ = np.linalg.lstsq(design, rendered[pick], rcond=None)
+    residual = np.sqrt(np.mean((rendered[pick] - design @ [gain, offset]) ** 2)) / rendered[pick].mean()
+    print("matt sphere: gain", gain, "offset", offset, "relative rms residual", residual)
+    assert gain > 0 and abs(offset) < 0.1 * rendered[pick].mean(), f"gain {gain:.3f}, offset {offset:.3f}"
+    assert residual < 0.03, f"the shading differs from the integral by {residual:.3f} (relative rms)"
+
+
+@needs_sim
+def test_the_top_of_a_sphere_is_lit_by_the_soft_box_and_the_bottom_is_not(studio_file, tmp_path):
+    xml = spheres_xml([("w", 0.6, 1.0, 0.0)])
+    side = [((0.5, 0.0, 0.5), (0.0, 0.0, 0.5)), ((0.0, -0.5, 0.5), (0.0, 0.0, 0.5))]
+    for img in shoot(tmp_path, xml, side, env=studio_file, spots=False):
+        disc = sphere_disc((96, 96), 24.0, 0.5, 0.05)
+        ys = np.nonzero(disc)[0]
+        top = lin(img[disc & (np.arange(96)[:, None] < ys.min() + 0.3 * (ys.max() - ys.min()))]).mean()
+        bottom = lin(img[disc & (np.arange(96)[:, None] > ys.max() - 0.3 * (ys.max() - ys.min()))]).mean()
+        assert top > 2.0 * bottom, f"top {top:.3f}, bottom {bottom:.3f}"
+
+
+@needs_sim
+def test_a_rough_metal_sphere_shows_soft_wide_reflections_and_a_smooth_one_sharp_bright_ones(studio_file, tmp_path):
+    materials = [("smooth", 0.9, 0.1, 1.0), ("rough", 0.9, 0.6, 1.0)]
+    stats = []
+    for i, (name, *_rest) in enumerate(materials):
+        img, = shoot(tmp_path / name, spheres_xml(materials), [((i + 0.5, 0.0, 0.5), (i, 0.0, 0.5))], env=studio_file, spots=False)
+        disc = sphere_disc((96, 96), 24.0, 0.5, 0.05, shrink=0.8)
+        v = lin(img).mean(axis=2)
+        steps = np.r_[np.abs(np.diff(v, axis=1))[disc[:, 1:] & disc[:, :-1]], np.abs(np.diff(v, axis=0))[disc[1:] & disc[:-1]]]
+        stats.append((v[disc].max(), float((v[disc] > 0.25).mean()), v[disc].mean(), np.percentile(steps, 99)))
+    (peak_s, area_s, mean_s, edge_s), (peak_r, area_r, mean_r, edge_r) = stats
+    assert edge_s > 3 * edge_r, f"sharpest steps {edge_s:.3f} (smooth) and {edge_r:.3f} (rough)"
+    assert peak_s > 1.1 * peak_r, f"peaks {peak_s:.2f} (smooth) and {peak_r:.2f} (rough)"
+    assert area_r > 1.25 * area_s, f"areas above a quarter of white {area_s:.3f} (smooth) and {area_r:.3f} (rough)"
+    assert 0.6 < mean_r / mean_s < 1.6  # the same metal reflects about the same light overall
 
 
 # --- comparing renders with photos ---------------------------------------------------------------------------------

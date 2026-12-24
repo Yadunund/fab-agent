@@ -6,12 +6,14 @@
       measure the built asset against asset.json (size, mass plausibility, inertia, collision shape, textures, drop and slide
       tests, sources, held-out photo); writes build/report.json; exits 0 when no check failed ("passed, N not run" lists the
       checks that could not run)
-  fab simasset render FOLDER [--file scene.xml|asset.xml] [--pos X Y Z] [--target X Y Z] [--fov DEG] [--up X Y Z] [--size W H] [--out PNG]
-      a Filament render from a camera
-  fab simasset compare FOLDER PAIRS.json [--file scene.xml|asset.xml] [--out PNG] [--final]
+  fab simasset render FOLDER [--file scene.xml|asset.xml] [--pos X Y Z] [--target X Y Z] [--fov DEG] [--up X Y Z] [--size W H]
+                              [--light studio|room] [--exposure STOPS] [--out PNG]
+      a Filament render from a camera, in the grey studio light (default) or MuJoCo's own (room)
+  fab simasset compare FOLDER PAIRS.json [--file scene.xml|asset.xml] [--light studio|room] [--exposure STOPS] [--out PNG] [--final]
       fit a camera to a photo from 2D-3D point pairs, render from it, write photo | render and print the reprojection error
       (how well the camera fits the pairs, not how realistic the model is); with a "mask" polygon in PAIRS.json also the
-      silhouette overlap and colour difference. The held-out photo needs --final
+      silhouette overlap and colour difference; with a "focal_px" number (pixels of the full photo) only the pose is fitted
+      and the result says so. The held-out photo needs --final
 
 `build` runs in the cad environment (it needs Blender, found through $FAB_BLENDER, then PATH). `check`, `render` and
 `compare` need mujoco 4.2 with Filament and run in the `simasset` pixi environment; from another environment they are dispatched to it with
