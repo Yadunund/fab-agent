@@ -13,6 +13,7 @@ One folder per asset, for example `out/sim-assets/NAME/` (keep it out of git: ph
 | `asset.json` | you | the facts, each with a source or `"assumed"` |
 | `asset.py` | you | runs inside Blender; defines `build(asset)` |
 | `photos/` | you | reference photos; one is held out |
+| `views/views.json`, `views/*` | you | posed pictures of the real object, and optionally two scans of it (see Views) |
 | `build/meshes/<object>.obj` | build | triangulated meshes with normals and UVs (visual) and convex hulls (collision) |
 | `build/textures/<object>_{basecolor,normal,orm}.png` | build | 8-bit RGB PNGs; `normal` is the standard tangent-space map (used by the GLB) |
 | `build/textures/<object>_normal_object.npy` | build | the baked object-space normals, int16 (32767 = 1), in the frame of the OBJ files |
@@ -23,6 +24,7 @@ One folder per asset, for example `out/sim-assets/NAME/` (keep it out of git: ph
 | `build/asset.glb` | build | the visual meshes with the textures, for viewers |
 | `build/report.json` | check (and `compare --final`) | one entry per check, the overall result, and a record of the held-out photo's use |
 | `build/renders/` | render, compare | pictures |
+| `build/views/` | check, views | `report.json` and the contact sheets of the posed views |
 
 The folder holds only relative paths, so it can be moved.
 
@@ -155,9 +157,10 @@ a time constant shorter than twice the time step to that value, which makes the 
 
 `fab simasset check FOLDER` writes `build/report.json`: for every check `name`, `target`, `measured`, `passed` and `status` (`pass`,
 `fail` or `not_run`). A check that cannot run is `not_run` and has `passed: false`; it is counted apart from failures. The
-report's `passed` is true when no check failed, `result` reads `passed`, `passed, N not run` or `failed`, and `not_run` lists the
-checks and why. The command exits 0 when `passed` is true. `pixi run test` skips the tests that need Blender or the `simasset`
-environment (MuJoCo 4.2 with Filament) when those are missing and says so.
+report's `passed` is true when no check failed and, with `views/views.json`, every picture check and the held-out photo ran; `result` reads
+`passed`, `passed, N not run`, `incomplete: N not run` or `failed` (see below), and `not_run` lists the checks and why. The command exits
+0 when `passed` is true, 1 when a check failed and 3 when the result is incomplete. `pixi run test` runs the tests in the `cad` environment without the posed-view tests (`test-cad`), then the posed-view tests in the `simasset`
+environment (`test-views`); both run even when the first fails, and the command fails when either does. It skips the tests that need Blender or MuJoCo 4.2 with Filament when those are missing and says so.
 
 | Check | Passes when |
 |---|---|
@@ -176,7 +179,10 @@ environment (MuJoCo 4.2 with Filament) when those are missing and says so.
 | `drop_test` | from 5 cm with a 3.3 degree tilt about each of 8 horizontal axes (45 degrees apart) the asset rests with its up axis within 1 degree of vertical, moves less than 1 mm and turns less than 0.5 degrees in the last second, and penetrates the floor less than 1 mm at rest |
 | `slide_test` | on a slope with tan = 1.5 times the nominal friction the acceleration matches g(sin - mu cos) within 10 %, and on a slope at 0.7 times it the asset stays within 5 mm |
 | `sources` | size, mass, friction (and centre of mass and densities when given) each have a real source (no placeholders); `"assumed"` ones are named in `assumed`; `unseen` is present and says what no photo shows (or `"none: <reason>"`) |
-| `held_out_photo` | exactly one photo is marked `held_out`; it is a file inside the asset folder, listed once, and decodes. The report says whether `compare --final` has used it |
+| `held_out_photo` | exactly one photo is marked `held_out`; it is a file inside the asset folder, listed once, and decodes; and its content is that of a posed view (see Views) outside both scans that registers within the error floor at 30 or more places. `not_run` until it has been compared: without views, with a scale uncertainty over 5 %, when the picture checks could not be measured or lack evidence, when fewer than 30 places registered, or when a scan used the picture (never `pass`); `fail` when it did not register. The report says whether `compare --final` has used it |
+| `view_alignment`, `view_depth`, `view_position`, `view_extra`, `view_missing`, `view_coverage`, `view_clear` | the asset agrees with the posed pictures and the two scans (see Views). Without `views/views.json` each is `not_run` with the reason `no posed views`, never `pass` |
+
+**The result.** `failed` when a check failed (exit code 1). With `views/views.json`, nothing failed and a picture check or `held_out_photo` is `not_run`: `incomplete: N not run`, `passed` false in the report, exit code 3; the asset has not been compared with all of its outside surface. Nothing failed and every picture check and the held-out photo ran: `passed` (with `, N not run` for any other check that could not run), exit code 0. Without `views/views.json`: `passed, N not run; no comparison with pictures`, exit code 0. When the surfaces were compared, the result line ends with what a pass proves: the smallest provable defect (`offset`, `patch`, height above the floor, see `view_depth`) and the uniform size error, in millimetres over the object's size, that a pass accepts.
 
 The slide test measures friction with a plane of zero friction, so the asset's own value is what is tested. An asset that tips
 before it slides gets `not_run`: report it as such.
@@ -216,6 +222,228 @@ matches the render's overall exposure to the photo's; the gain is `exposure_gain
 
 The held-out photo is fitted only with `--final`; without it `compare` refuses. A final run is noted in `build/report.json` under
 `held_out_photo_used`, and a later `check` keeps the note. The next `build` removes the report and with it the note.
+
+## Views
+
+`views/views.json` holds posed pictures of the real object and two scans of it, so that `check` compares the built asset with them by
+geometry and not by anyone's judgement. A verdict does not depend on who built the asset: the object, the floor and the pictures are
+found in the scan frame, and the asset's frame, mesh and part names, bounding box and stated pose do not change it. Without the file
+the picture checks and `held_out_photo` are `not_run: no posed views`.
+
+```json
+{"scale": {"m_per_unit": 0.1, "relative_uncertainty": 0.02, "source": "..."},
+ "asset_pose": {"rotation": [[1,0,0],[0,1,0],[0,0,1]], "translation_m": [0, 0, 0]},
+ "floor": {"normal": [0, 0, 1], "offset": 0},
+ "scans": [{"file": "views/scan_a.npz", "key": "points", "normals": "normals", "views": ["a01", "a03"]},
+           {"file": "views/scan_b.npz", "views": ["a02", "a04"]}],
+ "views": [{"id": "a01", "image": "views/a01.jpg", "K": [[fx,0,cx],[0,fy,cy],[0,0,1]], "radial": [k1, k2],
+            "R": [[...]], "t": [x, y, z], "source": "..."}],
+ "see_through": [{"part": "v_visor", "reason": "clear plastic visor"}],
+ "clear": {"thickness_mm": 3.0, "source": "..."},
+ "exceptions": [{"box_m": [x0, y0, z0, x1, y1, z1], "reason": "a brand mark left out on purpose"}],
+ "ignore": [{"view": "a01", "box": [u0, v0, u1, v1], "reason": "a logo"}]}
+```
+
+- Where the numbers come from: the camera poses (`R`, `t`), the floor plane and the two scans come from one reconstruction of the
+  pictures (structure from motion and dense stereo, or the scan of a depth camera tracked with them), so that they share one frame;
+  the floor plane is fitted to the floor points of that scan, not typed in (the check fits the plane to the scan's floor points round the
+  object and uses the declared plane only as the place to look, within 50 mm of it); `scale.m_per_unit` comes from a length measured on the real
+  object or beside it, and `relative_uncertainty` is that measurement's uncertainty (over 5 % every picture check is not run); `scale.source`
+  says what was measured and with which tool. Nothing in the file comes from the asset. The held-out photo is a posed picture with its pose from the same reconstruction, and it appears in
+  neither scan's `views`.
+- Cameras are in the scan frame, whose unit `scale.m_per_unit` turns into metres: `X_cam = R X + t` (x right, y down, z forward;
+  principal point in pixels with the pixel centre at +0.5, as in `compare`). `radial` is the optional distortion
+  `x_d = x (1 + k1 r^2 + k2 r^4)` of normalised coordinates; the picture is undistorted before use. `asset_pose` maps asset
+  metres to scan metres (`X_scan = rotation X_asset + translation_m`); it is one start of the alignment, and the alignment also starts
+  from the asset standing on the floor in each of its axis directions, so the file may omit it.
+- `floor` is the plane `normal . x = offset` (normal up, scan units). `scans` are two `npz` files of dense points (n x 3, scan
+  units) and their unit normals (n x 3), each with the ids of the pictures it was made from. The two sets of pictures must be
+  disjoint: scans that share a picture are refused (`view_depth`, `view_coverage` and `view_clear` are `not_run` and name the shared pictures), because their
+  difference would not measure the scan's own uncertainty. A picture is identified by the content of its file: `views.json` that lists one
+  image twice (under two ids or two names) is refused. Pictures in neither scan are the held-out photos. The object is the
+  connected cluster of points above the floor nearest the point the cameras look at (the first look starts 2 % of the cameras' distance
+  above the plane, so that a rough floor does not take the lowest part of the object out); the floor margin is the larger of five scan
+  noises and three times the 90th percentile of the floor heights around the object. A missing floor, scan, normals or object is
+  `not_run` with the reason; so is no floor point round the object, or a floor margin of more than two cells (the surfaces cannot be
+  compared down to the floor then).
+- A see-through part is one whose `rgba` alpha (geom, else material) is below 0.5. It cannot be judged: it does not occlude, and the
+  pictures and scans see what lies behind it. Each one must be declared in `see_through` with its part (the geom's name) and a reason;
+  a see-through part that is not declared, or a declared name that is no part, fails `view_extra` and names the part. Declared parts
+  are listed with their area. Clear parts are never proven by the scans: `view_clear` lists them for a person (see below).
+- `clear.thickness_mm` (at most 5 mm) is the thickness of see-through material that the pictures look through. Only when the asset has a
+  see-through part, its refraction, `thickness x (1 - 1/1.5)`, is part of both error floors; without a declared thickness the 5 mm
+  maximum is used. The thickness used is in the report.
+- `exceptions` declare places on the real object that the asset leaves out on purpose (a brand mark): a box in the asset frame, in
+  metres, and a reason. The failing `view_missing` cells inside the boxes are not counted, but every exception is listed in the
+  report with its reason and the number of cells it absorbed, and the boxes together may cover at most 5 % of the measured cells (the surface the pictures saw); more
+  fails `view_missing`. The cells inside the boxes are not judged by `view_missing`.
+- `ignore` regions (pixel boxes of the full picture, each with a reason) leave logos, reflections, people and clip-on accessories
+  out of every comparison. They are listed in the report and may cover at most 10 % of the object's picture area (the asset's
+  silhouette at the start pose of the alignment), per view and in total; more fails `view_position`, `view_extra`, `view_missing` and `held_out_photo`.
+  Exceptions and ignore regions touch only these picture checks, never the comparison of the two surfaces.
+- The asset is read from `build/asset.xml`: geoms in groups 0 to 2, meshes with their `scale`, box, sphere, ellipsoid, cylinder and
+  capsule geoms, body and geom `pos` and `quat`, and geom and mesh defaults. Plane, hfield and sdf geoms, `fromto`, `euler`, `axisangle`,
+  `xyaxes`, `zaxis`, mesh `refpos`/`refquat`, defaults that set a mesh's `scale`, `refpos` or `refquat`, and the elements `frame`, `include`,
+  `replicate`, `attach`, `composite`, `flexcomp` and `model` are refused with the element named. Each triangle carries the colour of the material's texture at its
+  texture coordinates times the `rgba`; that is the asset's colour in every comparison. A texture file that is missing or cannot be
+  decoded is an error, not a grey surface.
+
+- `views.json` is refused, naming the field, for a number that is NaN or infinite, a scan array that is not (n, 3), has NaN or infinite rows
+  (they are not dropped) or normals of zero length, and a scan file that is missing or unreadable (the declaration is wrong: the checks
+  fail with the problem listed). Messages name paths relative to the asset folder.
+
+**The two surfaces.** The scans and the model are two surfaces, and a pass needs each to explain the other, everywhere:
+
+1. every patch of surface that both scans show on the object lies on an opaque surface of the model (else it is *missing*, a failure);
+2. every patch of the model's opaque surface that can be seen from outside lies on a surface both scans show (else it is *unproven*, never
+   a pass, and *extra*, a failure, when the pictures look through it).
+
+A patch counts from one cell squared (the cell is 1/40 of the object's size). A model that passes therefore differs from the scanned
+surface nowhere by more than the size the report states. What lies under a part that neither scan shows leaves its footprint on the model
+unproven. Clear parts are never proven: they are listed for a person. Shares (proven share of the outside surface, the share of the
+cells the pictures judged) are printed for information; no verdict uses one.
+
+**Method.** The asset is placed in the scan frame by a rigid ICP start and then refined from the pictures. The asset's frame and the scan's
+are unrelated, and the scan shows only part of the object, so the middle of its points is not the object's centre. The starts put each of
+the asset's six axis directions along the scan's up, turn it about the vertical in 30 degree steps, rest the asset's lowest points on the
+floor plane, and put its centre at nine horizontal offsets of up to 0.12 of the object's size from the middle of the scan points (and
+in `asset_pose`, when given). Points are matched by position plus a weighted scan normal (0.1 of the size per unit normal), so a surface that
+faces the wrong way does not match; the best 5 % of the starts are refined, and the best distinct poses are refined on all points, by
+position and normal and then by position alone. The pose with the smallest normal-aware residual wins. The best pose is then turned about the middle of the asset by the 23 turns that map a box
+onto itself and by 11 yaws about the vertical, and the best distinct pose of those is refined as well, so that a tie is found wherever the
+floor or the starts were. A second distinct pose with a residual within 1.1 times the best makes the pose ambiguous, which is `not_run`.
+A nearly symmetric object can become a tie through a small defect; that ends `not_run` too, and the reason says that the object is nearly symmetric. Its quality is judged: an ambiguous pose, not converged or too few matched points is `not_run`, a trimmed
+residual above `CEILING_REL` (1 %) of the object's size fails `view_alignment`, and in both cases the other checks are `not_run`. The surface is cut into cells: a grid in the scan frame with an edge of
+1/40 of the object's size. Each picture is compared with a flat-lit coloured render of the asset (the part colours without shading,
+the background from the picture's own surroundings) by normalised cross-correlation of a window of 2.6 cells searched over 1.4
+cells. Only the directions in which the picture's structure tensor is informative are used, and the unit of evidence is a 15 degree
+bin of viewing direction, never a single picture. All numbers below come from the data at hand; nothing is a constant of one object.
+
+**Error floor.** For position and for the surfaces, `T = hypot(3 s, p, f)`: three times a spread `s`, the size `p` of a pixel on the object,
+and the refraction `f` of see-through material (zero when the asset has none). For position `s` is the repeatability: the 95th
+percentile of the difference between the displacements of the same place measured from the two disjoint picture sets, at the asset's
+cells, along the directions both sets determine to within 2 pixels. For the surfaces `s` is 1.48 times the median absolute deviation of the difference
+of the heights of the two scans' surfaces along the same normals, measured from the scans alone, so no asset changes it. A displacement or
+a surface error counts only above `T`. The smallest error the pictures can prove is `T`: it is in the report with its three terms and the
+ceiling. The ceiling, `CEILING_REL` = 1 % of the object's size: a `T` above it, or one that cannot be measured,
+makes the checks that use it `not_run` ("the pictures cannot prove errors smaller than X mm"): `view_position`, the stretch
+part of `view_alignment` and `held_out_photo` (position), and `view_depth`, `view_coverage` and `view_clear` (surfaces). A declared clear
+thickness widens `T`, which cannot buy a pass because a clear part never passes by itself. A worse set of pictures or scans can therefore not loosen a
+limit: it only gets the check not run.
+
+**`view_alignment`.** The pose and the scale are refined from the pictures (robust, seven parameters). It fails when the fitted
+scale differs from 1 by more than the declared `relative_uncertainty` plus three standard errors of the fitted scale (a jackknife over
+the azimuth sectors; the report always prints the fitted scale error, its standard error and the uncertainty with its source), or when an axis is stretched: a symmetric 3x3 stretch is fitted to the
+observations, its principal sizes (relative to their mean) are the axis ratios, and a jackknife over 45 degree azimuth sectors
+gives their standard errors. An axis fails when `|ratio - 1| - 3 se` exceeds `T / half the diagonal`, where `T` is the position error
+floor and the diagonal is that of the object's robust box in the scan (first to 99th percentile along the floor axes and the height):
+the limit is the floor expressed as a fraction of the axis, not a separate number. The axes are the stretch's own principal axes, so the
+verdict does not depend on the asset's frame. With fewer than 4 azimuth sectors left for the jackknife, or a position floor that is not
+run, the stretch is not judged and `view_alignment` is `not_run` (a scale failure still fails). The standard error of the fitted scale is never taken below 0.25 pixel over half the object's size. With a `relative_uncertainty` over 5 % the
+scan's size is not known well enough and every picture check is `not_run`. Like `view_position`, it is `not_run` when under 25 % of the cells the pictures saw were judged by position.
+
+**`view_depth`.** The surface of the scans is made from the scans alone. Seeds are the voxel means of the points of both scans within one
+object size of the object (voxel edge: the 95th percentile of the distance to the 8th neighbour on the object, at most half a cell). At each
+seed, for each scan, the median height along the normal of the nearest layer in a tube of that radius, reaching two edges, with at least 5 points
+whose normals are within 60 degrees of the seed's, gives an element where the two scans' heights agree within `T`; the element's area is
+`edge^2 / (|nx| + |ny| + |nz|)`. An element is on the object when it lies within 1.5 edges of the object's points and above the floor margin.
+The model's opaque surface is sampled evenly by area (no random number, a sample per half edge squared) and the samples that are seen from at least one of 64 directions
+over the upper half space (a 640 pixel depth buffer each, either side of a triangle) and above the floor margin are the outside surface. The distance of a
+point to a surface is the distance to the plane of the nearest of 16 samples within two edges beside it, else to the nearest sample.
+
+- *missing*: elements on the object farther than `T` from every opaque sample of the model and not on a clear part. A patch (elements linked
+  within 2.2 edges, from one cell squared) fails `view_depth` with its place, area, distance, nearest part and bounding box.
+- *extra*: outside samples farther than `T` from every element, linked in patches, that the pictures look through. Sight lines cross the patch
+  (in three quarters of at least 4 viewing bins the first scan surface on the line faces the camera and lies behind the patch by more than
+  `(T + edge) / cos`), and the pictures show over the patch the grey pattern that the scan surface behind it has in the pictures the patch does not
+  cover (correlation above 0.7 over at least 12 elements, in three quarters of at least 3 bins). The second condition is needed: a hole of the scan in a plain shell
+  looks like the first. Such a patch fails `view_depth`.
+- *unproven*: outside samples above the floor margin that are farther than `T` from every element (floor elements included, so a plate on
+  the floor pads nothing). The patches are listed in `view_coverage`; those with at least 3 scan elements right under them (more than `T` and up to
+  2.6 cells below the sample) are marked `suspect` and listed first, because that is where a small wrong addition shows by place; they are not failures,
+  since a real object has overhangs over scanned surface too.
+- *beside*: scan surface above the margin within two cells of the object that is not joined to it and not on the model; it blocks the pass.
+
+`view_depth` fails for any missing or extra patch and otherwise passes. What a pass proves is in the report as `smallest_provable_defect`: an offset of
+1.5 `T`, over a patch one cell and two edges wide each way, above the floor margin (printed, with the accepted uniform size error in millimetres
+over the object's size, `size_error_mm`, in the report and in the result line). A defect between `T` and 1.5 `T`, or on a narrower patch, may or may not show. A uniform size
+error passes up to the declared uncertainty plus three standard errors of the fitted scale (the limit of `view_alignment`; an error of 4.5 % with
+5 % declared passes): the builder writes the declared number.
+
+**`view_position`.** The displacement of each cell in 3D, solved from its registrations to every picture with a robust
+(Student-t) covariance, needs at least 3 direction bins that inform the direction and a consistency of 0.6. A cell fails when the
+displacement exceeds `T` and its uncertainty.
+
+**`view_extra`.** Structure the model has and the pictures do not: a cell where the model's contrast is at least 0.08 and its best
+correlation near its place is under 0.5 in at least three quarters of at least four bins (a painted stripe, a plate across an
+opening). It also fails for a see-through part that `see_through` does not declare. Its share is the part of the cells the pictures saw that
+it judged.
+
+**`view_missing`.** Structure the pictures have that the model's colour and normals cannot explain: the picture's patch is regressed
+on the model's colour and normals; a cell is unexplained when the explained share is under 0.5 and the residual over 0.04 in three
+quarters of at least four bins, and the unexplained structure is fixed to the surface (photo-consistent over depths of 1.2 cells
+each way along the normal), which rejects reflections and moving things. A cell whose agreement test could not run is not judged. Declared `exceptions`
+are subtracted as above.
+
+**Clusters.** A picture check fails when it has a connected cluster of at least 3 failing cells (radius 1.57 cells). A defect is found when
+it spans at least three neighbouring cells: about 3 x (size / 40)^2 of surface; anything smaller is not found by position, extra and missing. Each of those checks reports its
+judged share of the cells the pictures saw. A failing cluster always fails its check; a check without one is `not_run` when it judged under 25 %
+(`MIN_CHECK_SHARE`) of those cells, and otherwise passes. For each cluster the report gives its place (scan and asset frame), the number of cells
+and area, the displacement vector (position), the part and the pictures that show it. Percentages in messages carry as many digits as it takes
+not to read equal to a limit they are under.
+
+**`view_coverage`.** Passes only with no unproven and no beside patch; otherwise it is `not_run`, the largest patches first (those marked
+`suspect` before them), each with its part, area, place, why (no picture shows it, or no scan surface lies on it) and the direction to photograph it from:
+`photograph_from` has `azimuth_deg` and `elevation_deg` of the camera about the patch, with the frame in `photograph_frame` (azimuth counterclockwise seen from above, zero along
+`azimuth_zero_asset`, the scan frame's floor axis in the asset frame; elevation above the floor plane); it is left out when the patch's normals cancel. The empty
+direction bins are in the report. What was not proven never counts as passed.
+
+**`view_clear`.** Passes without see-through parts. Otherwise it is `not_run`: "a person must accept: NAME, AREA; the scans show a surface on X cm2
+of it, Y cm2 of which no opaque part explains". It never fails: the rim of a real clear part is in the scans. The result can then not read `passed`.
+For each part `build/views/clear_<n>.png` shows the two pictures that see it best, each plain and with the part's outline, with its area and X and Y,
+so that a person can say "that is glass" or "that is not there". No file in the asset folder can turn the check to `pass`, and there is no approval
+mechanism: a person's word is given outside the folder.
+
+**Evidence floors.** `not_run`, with the reason, for fewer than 8 usable pictures that made a scan, or fewer than 6 viewing-direction
+bins (12 azimuth sectors of 30 degrees x 5 elevation tiers, edges -90, -10, 15, 40, 65 and 90 degrees) holding such a picture, or no
+usable picture for one of the scans; a picture is usable when at most half of the object's pixels are black (8/255 or below) or
+saturated (247/255 or above), its contrast over the object is at least 30 grey levels and the object covers at least 2 500 pixels.
+Pictures that made no scan are registered but neither fit the asset nor count towards the floors. Also `not_run`: fewer than 3 such
+pictures, a scale uncertainty over 5 %, a single scan or overlapping picture sets (`view_depth`, `view_coverage`, `view_clear`), and an error floor that is
+unknown or over the ceiling. An exception inside the analysis is an error: every picture check from `view_alignment` to `view_missing` fails with it, and `view_coverage` and `view_clear` are
+`not_run`.
+
+**`held_out_photo`.** The held-out photo must be a posed view, identified by the content of its file, that no scan used. It passes when it
+registers at 30 or more places and the one translation of the asset that best explains its observations (robust, in mm) is within the
+position error floor. It is `not_run`, never `pass`, without views, when the scale uncertainty is over 5 %, when the picture checks could not be
+measured or lack the evidence floors, when the position floor is unknown or over the ceiling, when fewer than 30 places registered, and when
+it is not a posed picture outside the scans.
+
+**Contact sheets.** `fab simasset views FOLDER` and `check` write `build/views/sheet_overview.png` (five pictures, each a column of
+the photograph, the asset's coloured render and the picture with the failing cells marked, with a legend), `cluster_<check>_<n>.png` for the largest
+clusters (the photograph, the photograph with the asset's edges in green, and the render, enlarged at the cluster), `clear_<n>.png` for each
+see-through part, `report.json` and `cells.json`. `cells.json` holds every measured surface cell, in one frame and one unit (`frame`, `unit`: the asset frame, millimetres of the asset's scale;
+`fields` says what each field is): its centre, normal, part, displacement with its half width, the extra and missing
+values (null where that check did not judge the cell), and per check whether the cell was judged and whether it failed. It also holds one
+list of the model's outside samples (place, normal, part, distance to the scans' surface, whether proven) and one of the missing elements (place, normal, distance).
+`check` and `views` print the files they wrote.
+
+**Lengths.** Every length is a multiple of the cell edge (1/40 of the object's size) or of the size `p` of a pixel on the object; none is
+fixed in millimetres. The cell: the registration window (2.6), the search (1.4), the cluster radius (1.57), the background taken from the picture at least 1.3 cells from the silhouette, and the depths along the normal at which
+the pictures' agreement is tried (up to 1.215 cells each way). The pixel: the agreement depth step (1.355), the directions that count
+for the repeatability (determined to within 2), the floor of the held-out photo's spread (0.4) and the observations that count (standard
+deviation under 1.8).
+
+**Cost.** The work is spread over up to 8 processes and is deterministic: the numbers do not depend on the number of processes.
+
+The comparison does not find: a defect under the stated size (`smallest_provable_defect`); anything under the floor margin; a part that
+neither scan shows and that touches the model on less than one patch (a wire); an error common to both scans; a size error up to `size_error_mm`;
+colours beyond what the picture checks judge (position, extra, missing, and the declared `ignore` regions and `exceptions`).
+The scans, the pictures and the cameras are taken as true: whoever can write them can make any model pass, so they must come from the person or
+from the reconstruction pipeline, never from the builder of the asset.
+
+Plain, glossy surfaces give no scan points: such an object ends incomplete with those patches listed (unproven, no scan surface). That is the
+intended answer. Texture on the surface (matt spray, projected or stuck-on marks) closes it.
 
 ## Lighting
 
@@ -263,7 +491,10 @@ Rendering needs a Vulkan device.
 
 ## Limits
 
+- Limits an author runs into: at most 64 collision objects in the `collision` collection; declared `exceptions` cover at most 5 % of
+  the surface and `ignore` regions at most 10 % of the object's picture area; the picture checks find a defect only when it spans at
+  least 3 neighbouring cells (cells are 1/40 of the object's size across), and `view_depth` only above the smallest provable defect it reports; a `clear` thickness is at most 5 mm.
 - Textures are baked at one scale; very thin features need `bake_extrusion` or a higher `texture_px`.
 - The slide test fixes friction against a flat surface. It says nothing about rolling or torsional friction, which stay at MuJoCo's
   defaults and are inactive at `condim` 3.
-- `check` compares the model with its own source facts and with geometry. It cannot tell whether a sourced mass or size is right.
+- `check` compares the model with its own source facts, with geometry and, when `views/views.json` exists, with posed pictures and a scan. It cannot tell whether a sourced mass or size is right.

@@ -53,8 +53,9 @@ pixi run fab simasset check out/sim-assets/NAME
 
 Build names the contract rule a script breaks, or the traceback of any other failure in Blender. Run build again after MuJoCo is
 upgraded: the normal maps are made for one version and check fails on another. Check writes `build/report.json`; every failed or
-`not_run` entry says what to fix. An asset that tips on the slide test is `not_run`, and the overall result reads "passed, N not
-run": say so in the hand-in. A passing `mass_plausible_*` check says the sourced mass fits the geometry, not that the mass is the
+`not_run` entry says what to fix. An asset that tips on the slide test is `not_run`, and without posed views the overall result reads "passed, N not
+run; no comparison with pictures": say so in the hand-in. The result reads "failed" (exit code 1) when a check failed, and with posed views "incomplete: N not run" (exit code 3)
+while a picture check or the held-out photo is `not_run`. A passing `mass_plausible_*` check says the sourced mass fits the geometry, not that the mass is the
 real object's.
 
 ## 4. Compare with photos
@@ -75,7 +76,48 @@ exposure matching; they have no pass mark, so look at them with the picture and 
 Change `asset.py`, build, compare again. When the modelling photos agree, run `compare --final` once on the held-out photo and
 report its numbers as they are.
 
-## 5. Hand in
+## 5. Posed views
 
-Give the person the folder, the report (which checks passed, failed or were not run), the inertia method (`build/build.json`), the
+When photos or video frames of the object have camera poses, put them in `views/views.json` with the floor plane and two dense scans
+(points and normals) made from disjoint sets of the pictures (format in the docs, Views). The poses, the floor plane and the scans come
+from one reconstruction of the pictures, the scale from a length measured on the real object, and none of it from the asset. The
+held-out photo has its pose from the same reconstruction and is in neither scan's `views`. `check` then places the asset in the scan
+frame and compares it with the pictures and scans by geometry (`view_alignment`, `view_depth`, `view_position`, `view_extra`,
+`view_missing`, `view_coverage`, `view_clear` and `held_out_photo`). The tool finds the object in the scan, not you, and finds the asset's pose with no start given when the object stands on the scan's floor (two equally good poses, or a nearly symmetric object, make `view_alignment` `not_run`). A check without enough evidence is `not_run`, never `pass`.
+
+The scans and the model are two surfaces, and a pass needs each to explain the other, everywhere: every patch of surface both scans show on the
+object lies on an opaque surface of the model (else `view_depth` fails: missing), and every patch of the model's outside opaque surface lies on
+a surface both scans show (else `view_coverage` is `not_run`: unproven; `view_depth` fails when the pictures look through the patch: extra). A patch counts from one
+cell squared, so a model that passes differs from the scanned surface nowhere by more than the size the report states (`smallest_provable_defect`: an offset, a patch width and a
+height above the floor, printed with the size error in mm that a pass accepts: the declared uncertainty plus three standard errors of the fitted scale, so write that uncertainty
+from a real measurement). Unproven patches are listed largest first, those with scan surface right under them before them, each with its part, area, place, why
+(no picture, no scan surface) and the direction to photograph it from; photograph there, or correct the model. A plain, glossy surface gives no scan points: the object ends incomplete with those patches listed, and
+texture on the surface (matt spray, projected or stuck-on marks) closes it. Defects under the stated size, anything under the floor margin, a part neither scan shows that
+touches the model on less than one patch, an error common to both scans and a size error up to the printed one are not found. The scans, pictures and cameras are
+taken as true, so they must come from the person or the reconstruction, never from you. With views, `check` ends `incomplete: N not run` (exit code 3, `passed: false`) when any picture check or `held_out_photo` was not run: it is never `passed` until the whole outside surface has been proven.
+
+- A clear part (alpha under 0.5) is never proven: declare each one in `see_through` with a reason, or `view_extra` fails and names it, and declare the clear material's thickness in `clear` (at most 5 mm).
+  `view_clear` then stays `not_run` ("a person must accept: NAME, AREA; the scans show a surface on X cm2 of it, Y cm2 of which no opaque part explains") and the asset cannot end `passed`;
+  `build/views/clear_<n>.png` shows the two pictures that see each part best, with its outline, for the person to say "that is glass" or "that is not there". Nothing in the folder turns it to pass: the person's word is given outside it.
+- `scale.relative_uncertainty` needs its `scale.source`, what was measured and with which tool. The report prints the fitted scale error beside it; the scale fails when it is over the uncertainty plus three standard errors of the fit.
+- Each check's error floor `T` and the smallest error the pictures can prove are in the report. A floor above 1 % of the object's size
+  makes the checks that use it `not_run`: take more, sharper or better-placed pictures, and a cleaner scan; do not change the limit.
+- A defect is found when it spans at least three neighbouring cells, each 1/40 of the object's size across. Other limits you will meet:
+  at most 64 collision objects, declared `exceptions` over at most 5 % of the measured cells, `ignore` regions over at most 10 % of the
+  object's picture area, `clear` at most 5 mm.
+- `build/views/cells.json` has every measured surface cell with its place, normal, part and displacement and its flags, the model's outside samples
+  with their distance to the scans' surface and whether proven, and the scan elements the model lacks (the asset frame
+  and millimetres throughout; null where a value was not judged); the patches in `report.json` give place, size, part and a bounding box. Correct the model from them.
+- After each correction, look at close renders of every changed part from grazing angles: a part must not float, poke through
+  another part or leave ragged edges, even when the counts improve.
+- `pixi run fab simasset views out/sim-assets/NAME` writes the contact sheets (`sheet_overview.png` and a close-up per cluster) without
+  judging them: look at them, fix the model where they point, and never declare an `ignore` region or an `exception` to hide a bad place
+  (each needs a reason, is listed in the report and is limited in area; an exception is for something left out on purpose, such as a
+  brand mark). `view_coverage` says which directions to photograph next.
+
+Without views these checks are `not_run: no posed views` and the result says "no comparison with pictures": say so in the hand-in, and list what no view shows as assumed. The held-out photo is identified by the content of its file and must be a posed view outside both scans; it needs at least 30 registered places and a scan size known to within 5 %, else `held_out_photo` is `not_run`.
+
+## 6. Hand in
+
+Give the person the folder, the report (which checks passed, failed or were not run, and the contact sheets), the inertia method (`build/build.json`), the
 held-out comparison, and the lists of assumed and unseen things. Say what no photo showed.

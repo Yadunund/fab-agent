@@ -1,8 +1,14 @@
 """`fab simasset check FOLDER`: measures the built asset against asset.json and writes build/report.json.
 
 Runs in the simasset environment (mujoco). Every entry of the report has `name`, `target`, `measured`, `passed` and a
-`status` of pass, fail or not_run; a check that cannot run has passed false. The report passes when no check failed; checks
-that were not run are listed apart and the result then reads "passed, N not run".
+`status` of pass, fail or not_run; a check that cannot run has passed false. Checks that were not run are listed apart.
+The result reads:
+
+- "failed": a check failed (exit code 1).
+- "incomplete: N not run": nothing failed, but the folder has views/views.json and a picture check or the held-out photo was not run, so the
+  asset was not fully compared with the pictures; the report does not pass (exit code 3).
+- "passed, N not run; no comparison with pictures": nothing failed and the folder has no views/views.json.
+- "passed, N not run" or "passed": nothing failed, and everything the pictures could judge was judged (exit code 0).
 """
 
 from __future__ import annotations
@@ -17,7 +23,7 @@ from pathlib import Path
 
 import numpy as np
 
-from fab_agent.simasset import meshgeom, png, schema
+from fab_agent.simasset import meshgeom, png, schema, viewcheck
 from fab_agent.simasset.meshgeom import read_obj
 
 SIZE_TOL_M, SIZE_TOL_REL = 1e-3, 0.01
@@ -49,6 +55,13 @@ def entry(name, target, measured, passed, **extra) -> dict:
 
 def not_run(name, target, reason) -> dict:
     return {"name": name, "target": target, "measured": None, "passed": False, "status": "not_run", "reason": reason}
+
+
+def _relative(text: str, folder: Path) -> str:
+    """`text` with the asset folder's path removed: a message names paths relative to the asset folder only."""
+    for shown in (str(folder.resolve()), str(folder)):
+        text = text.replace(shown + "/", "").replace(shown, ".")
+    return text
 
 
 def _num(x):
@@ -470,7 +483,9 @@ def _previous_report(folder: Path) -> dict:
         return {}
 
 
-def check_held_out(c: Context) -> dict:
+def check_held_out(c: Context, views_result: dict | None = None) -> dict:
+    """The held-out photo must be a valid file listed once, and must have been compared: it is `not_run` until it is one of the
+    posed views and `fail` when it does not register there. It never passes unregistered."""
     photos = c.asset.get("photos", [])
     root = c.folder.resolve()
     problems = []
@@ -486,8 +501,18 @@ def check_held_out(c: Context) -> dict:
         elif not _decodes(r):
             problems.append(f"{p['file']} is missing or does not decode")
     used = _previous_report(c.folder).get("held_out_photo_used")
-    return entry("held_out_photo", "exactly one held-out photo, listed once, inside the asset folder, that decodes",
-                 {"photos": len(photos), "held_out": len(held), "problems": problems, "used_in_final_comparison": used}, not problems)
+    target = ("exactly one held-out photo, listed once, inside the asset folder, that decodes, and registered against the scan as a "
+              "posed view (not_run until it has been compared)")
+    measured = {"photos": len(photos), "held_out": len(held), "problems": problems, "used_in_final_comparison": used}
+    if problems:
+        return entry("held_out_photo", target, measured, False)
+    state, info = viewcheck.photo_registration(c.folder, c.asset, views_result)
+    measured["registration"] = info
+    if state == "not_run":
+        return {**not_run("held_out_photo", target, info["reason"]), "measured": measured}
+    if state == "fail":
+        measured["problems"] = info["problems"]
+    return entry("held_out_photo", target, measured, state == "pass")
 
 
 def check_manifest(c: Context) -> dict:
@@ -504,31 +529,69 @@ def check_manifest(c: Context) -> dict:
     return entry("files_match_manifest", target, {"files": len(recorded), "changed": bad}, not bad)
 
 
+def _analyse_views(folder: Path):
+    """(analysis, error): the measurements against posed views, None without views.json, or the error that stopped them."""
+    from fab_agent.simasset import views as views_module
+    if not views_module.exists(folder):
+        return None, None
+    try:
+        result = viewcheck.analyse(folder)
+        if "problems" not in result:
+            result["written"] = viewcheck.write_reports(folder, result)
+        return result, None
+    except Exception as err:
+        return None, _relative(f"{type(err).__name__}: {err}", folder)
+
+
+def _view_entries(folder: Path, result, error) -> list:
+    return viewcheck.view_entries(folder, {"error": error} if error else result)
+
+
 def run(folder: Path) -> dict:
     folder = folder.resolve()
     checks = []
     try:
         c = Context(folder)
     except Exception as err:  # the asset cannot even load: every check fails
-        checks.append(entry("asset_loads", "build/asset.xml compiles in MuJoCo and asset.json is valid", str(err), False))
+        checks.append(entry("asset_loads", "build/asset.xml compiles in MuJoCo and asset.json is valid", _relative(str(err), folder), False))
         return _finish(folder, checks, None)
     checks.append(entry("asset_loads", "build/asset.xml compiles in MuJoCo and asset.json is valid", c.mj.__version__, True))
+    views_result, views_error = _analyse_views(folder)
     steps = [check_manifest, check_size, check_mass, check_inertia, check_collision_vs_visual, check_textures, check_filament_version, check_drop,
-             check_slide, check_sources, check_held_out]
-    for step in steps:
+             check_slide, check_sources, lambda ctx: check_held_out(ctx, views_result)]
+    names = [f.__name__ for f in steps[:-1]] + ["check_held_out"]
+    for step, name in zip(steps, names):
         try:
             r = step(c)
         except Exception as err:
-            r = entry(step.__name__.removeprefix("check_"), "the check runs", f"{type(err).__name__}: {err}", False)
+            r = entry(name.removeprefix("check_"), "the check runs", _relative(f"{type(err).__name__}: {err}", folder), False)
         checks.extend(r if isinstance(r, list) else [r])
+    checks.extend(_view_entries(folder, views_result, views_error))
     return _finish(folder, checks, c.mj.__version__)
 
 
 def _finish(folder: Path, checks: list, version) -> dict:
+    from fab_agent.simasset import views as views_module
     counts = {s: sum(k["status"] == s for k in checks) for s in ("pass", "fail", "not_run")}
-    passed = counts["fail"] == 0
-    result = "failed" if not passed else (f"passed, {counts['not_run']} not run" if counts["not_run"] else "passed")
-    report = {"asset": folder.name, "mujoco": version, "passed": passed, "result": result,
+    has_views = views_module.exists(folder)
+    unrun_views = [k["name"] for k in checks if k["status"] == "not_run" and (k["name"] in (*viewcheck.PICTURE_CHECKS, "held_out_photo"))]
+    incomplete = counts["fail"] == 0 and has_views and bool(unrun_views)
+    passed = counts["fail"] == 0 and not incomplete
+    if counts["fail"]:
+        result = "failed"
+    elif incomplete:
+        result = f"incomplete: {counts['not_run']} not run"
+    else:
+        result = f"passed, {counts['not_run']} not run" if counts["not_run"] else "passed"
+        if not has_views:
+            result += "; no comparison with pictures"
+    stated = next((k["measured"] for k in checks if k["name"] in ("view_depth", "view_coverage") and isinstance(k.get("measured"), dict)
+                   and "smallest_provable_defect" in k["measured"]), None)
+    if stated:
+        d = stated["smallest_provable_defect"]
+        result += (f" (smallest provable defect: {d['offset_mm']:.1f} mm off the surface, over a patch {d['patch_mm']:.0f} mm wide, more than {d['above_floor_mm']:.1f} mm above the floor; "
+                   f"a uniform size error of up to {d['size_error_mm']:.1f} mm over the object's size is accepted)")
+    report = {"asset": folder.name, "mujoco": version, "passed": passed, "incomplete": incomplete, "result": result,
               "not_run": [{"name": k["name"], "reason": k.get("reason")} for k in checks if k["status"] == "not_run"],
               "counts": counts, "checks": checks}
     used = _previous_report(folder).get("held_out_photo_used")
@@ -545,7 +608,7 @@ def main(argv: list[str]) -> int:
         return 2
     report = run(Path(argv[0]))
     print(json.dumps(report, indent=2))
-    return 0 if report["passed"] else 1
+    return 0 if report["passed"] else (3 if report["incomplete"] else 1)
 
 
 if __name__ == "__main__":

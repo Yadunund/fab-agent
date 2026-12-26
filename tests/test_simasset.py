@@ -642,7 +642,11 @@ def edit_regex(rel, pattern, repl):
 @needs_sim
 def test_every_check_passes_on_the_fixture(built):
     checks = run_check(built)
-    assert {k: v["status"] for k, v in checks.items() if not v["passed"]} == {}
+    assert {k: v["status"] for k, v in checks.items() if v["status"] == "fail"} == {}
+    # without posed views the picture checks and the held-out photo are not run, and say why
+    assert {k for k, v in checks.items() if v["status"] == "not_run"} == {"view_alignment", "view_depth", "view_position", "view_extra", "view_missing",
+                                                                          "view_coverage", "view_clear", "held_out_photo"}
+    assert all("no posed views" in checks[k]["reason"] for k in ("view_alignment", "view_depth", "view_position", "view_extra", "view_missing", "view_coverage", "view_clear"))
     for name in ("size_x", "size_y", "size_z", "model_mass_is_sourced_value", "mass_plausible_from_part_densities", "inertia_valid",
                  "inertia_matches_geometry", "collision_matches_visual", "textures_box", "drop_test", "slide_test", "sources",
                  "held_out_photo", "files_match_manifest"):
@@ -704,7 +708,7 @@ def test_a_deliberate_defect_fails_its_check(built, tmp_path, case):
         assert checks[name]["measured"]["surface"]["worst"]["distance_m"] > 0.02
     if case == "hull_rests_tilted":
         assert 1.5 < checks[name]["measured"]["worst_final_tilt_deg"] < 2.5
-    others = {k for k, v in checks.items() if not v["passed"]} - {name}
+    others = {k for k, v in checks.items() if v["status"] == "fail"} - {name}
     assert "size_y" not in others and "size_z" not in others
 
 
@@ -1499,7 +1503,8 @@ def test_the_held_out_photo_is_exactly_one_file_inside_the_folder(tmp_path):
     def run(photos):
         return check.check_held_out(stub_context(folder, {"photos": photos}))
 
-    assert run([one, other])["passed"]
+    ok = run([one, other])  # a valid file that has not been compared with posed views is not run, and never passes
+    assert ok["status"] == "not_run" and not ok["passed"] and "no posed views" in ok["reason"]
     assert not run([other])["passed"]  # none held out
     assert not run([one, {**other, "held_out": True}])["passed"]  # two held out
     assert not run([one, other, dict(other)])["passed"]  # listed twice
@@ -1901,9 +1906,10 @@ def test_a_slide_test_that_cannot_run_is_counted_apart_from_failures(tmp_path):
     checks = {c["name"]: c for c in report["checks"]}
     assert checks["slide_test"]["status"] == "not_run" and checks["slide_test"]["passed"] is False
     assert [k for k, v in checks.items() if v["status"] == "fail"] == []
-    assert report["passed"] is True and report["result"] == "passed, 1 not run"
-    assert report["counts"] == {"pass": len(checks) - 1, "fail": 0, "not_run": 1}
-    assert [n["name"] for n in report["not_run"]] == ["slide_test"] and "tips" in report["not_run"][0]["reason"]
+    unseen_views = ["held_out_photo", "view_alignment", "view_depth", "view_position", "view_extra", "view_missing", "view_coverage", "view_clear"]
+    assert report["passed"] is True and report["result"] == f"passed, {1 + len(unseen_views)} not run; no comparison with pictures"
+    assert report["counts"] == {"pass": len(checks) - 1 - len(unseen_views), "fail": 0, "not_run": 1 + len(unseen_views)}
+    assert [n["name"] for n in report["not_run"]] == ["slide_test", *unseen_views] and "tips" in report["not_run"][0]["reason"]
     assert out.returncode == 0
 
 
@@ -2155,7 +2161,7 @@ def test_a_textured_alpha_on_a_bake_source_is_refused(tmp_path):
 @needs_sim
 def test_every_check_passes_on_a_see_through_asset(see_through):
     checks = run_check(see_through)
-    assert {k: v["status"] for k, v in checks.items() if not v["passed"]} == {}
+    assert {k: v["status"] for k, v in checks.items() if v["status"] == "fail"} == {}
     assert "textures_lens" in checks and "textures_box" in checks and checks["files_match_manifest"]["passed"]
 
 

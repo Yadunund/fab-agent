@@ -59,4 +59,6 @@ printer = { features = ["printer"], no-default-feature = true }
 [tasks]
 setup = "scripts/setup.sh"
 fab = "pixi run -e cad python -m fab_agent"
-test = "pixi run -e cad python -m pytest -q tests"
+test-cad = "pixi run -e cad python -m pytest -q tests --ignore=tests/test_simasset_views.py"
+test-views = "pixi run -e simasset python -m pytest -q tests/test_simasset_views.py"
+test = "bash scripts/test.sh"

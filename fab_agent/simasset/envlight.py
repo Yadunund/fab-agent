@@ -172,7 +172,7 @@ def cube_levels(radiance, size: int = FACE_SIZE, min_size: int = MIN_SIZE, sampl
 
 
 SH_NORMALISATION = np.array([0.282095, 0.488603, 0.488603, 0.488603, 1.092548, 1.092548, 0.315392, 1.092548, 0.546274])
-# cosine-lobe convolution per coefficient (A_l / pi) for the bands 0, 1, 1, 1, 2, 2, 2, 2, 2
+# cosine-lobe convolution per coefficient (A_l / pi) for the orders 0, 1, 1, 1, 2, 2, 2, 2, 2
 SH_CONVOLUTION = np.array([1.0, 2 / 3, 2 / 3, 2 / 3, 1 / 4, 1 / 4, 1 / 4, 1 / 4, 1 / 4])
 
 
