@@ -12,6 +12,14 @@
       FOLDER/views/views.json to FOLDER/build/views/, the measurements to build/views/report.json and every cell's measurements to
       build/views/cells.json (place, normal, part, displacement, flags, and the surface samples); `check` runs the same measurements
       and judges them
+  fab simasset scan CAPTURE_DIR ASSET_DIR [--force] [--keep-work] [--work DIR]
+      CAPTURE_DIR/capture.json (videos, photos, one known length) becomes ASSET_DIR/views/ (views.json, images/, scan_a.npz, scan_b.npz,
+      scan-report.json) with no judgement by a person or a model: frames, the two disjoint sets of pictures, floor, object and scale all come
+      from fixed rules (see fab_agent/simasset/scanner.py and docs/sim-assets.md, Filming an object). Needs COLMAP with CUDA, ffmpeg and an
+      NVIDIA GPU; says so before doing any work when one is missing. Exit 0 only when `check` can use the result; 1: the capture cannot
+      be used (reasons and what to film again are printed and written to ASSET_DIR/scan-report.json); 2: refused before any work; 3: stopped by an unexpected error of the program (the report has the details)
+  fab simasset sheet -o FILE.pdf [--paper a4|letter]
+      the printable sheet of square markers with a control bar and a patterned area for the object (scale for `scan`)
   fab simasset render FOLDER [--file scene.xml|asset.xml] [--pos X Y Z] [--target X Y Z] [--fov DEG] [--up X Y Z] [--size W H]
                               [--light studio|room] [--exposure STOPS] [--out PNG]
       a Filament render from a camera, in the grey studio light (default) or MuJoCo's own (room)
@@ -21,7 +29,8 @@
       silhouette overlap and colour difference; with a "focal_px" number (pixels of the full photo) only the pose is fitted
       and the result says so. The held-out photo needs --final
 
-`build` runs in the cad environment (it needs Blender, found through $FAB_BLENDER, then PATH); `check`, `views`, `render` and
+`build` runs in the cad environment (it needs Blender, found through $FAB_BLENDER, then PATH); `scan` and `sheet` run in the `scan`
+pixi environment (or the interpreter in $FAB_SCAN_PYTHON); `check`, `views`, `render` and
 `compare` need mujoco 4.2 with Filament and run in the `simasset` pixi environment; from another environment they are dispatched to it with
 `pixi run --frozen -e simasset`, or to the interpreter in $FAB_SIMASSET_PYTHON. `build` itself dispatches the
 normal-map step to the same environment.
@@ -29,14 +38,22 @@ normal-map step to the same environment.
 
 from __future__ import annotations
 
+import sys
+
 from fab_agent.simasset import dispatch
-MODULES = {"check": "fab_agent.simasset.check", "views": "fab_agent.simasset.viewcheck", "render": "fab_agent.simasset.render", "compare": "fab_agent.simasset.render"}
+MODULES = {"check": "fab_agent.simasset.check", "views": "fab_agent.simasset.viewcheck", "render": "fab_agent.simasset.render", "compare": "fab_agent.simasset.render",
+           "scan": "fab_agent.simasset.scanner", "sheet": "fab_agent.simasset.sheet"}
+SCAN_ENVIRONMENT = ("scan", "sheet")  # these run in the `scan` environment
 
 
 def _dispatch(command: str, args: list[str]) -> int:
     module = MODULES[command]
     argv = ([command] if module.endswith("render") else []) + args
-    return dispatch.run_module(module, argv).returncode
+    try:
+        return dispatch.run_module(module, argv, env="scan" if command in SCAN_ENVIRONMENT else "simasset").returncode
+    except EnvironmentError as err:
+        print(f"fab simasset {command}: {err}", file=sys.stderr)
+        return 2
 
 
 def main(argv: list[str]) -> int:

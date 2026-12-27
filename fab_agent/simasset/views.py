@@ -21,7 +21,7 @@ import numpy as np
 from fab_agent.simasset import raster, scan as scanmod, schema
 
 VIEWS_FILE = "views/views.json"
-WORK_MAX_PX = 640  # the longest side of the pictures the checks work on
+WORK_MAX_PX = 1280  # the longest side of the pictures the checks work on: that of the pictures the scan step writes (`sfm.DENSE_MAX_SIDE`). What the checks can prove goes with the size of a pixel
 
 
 @dataclass

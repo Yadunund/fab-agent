@@ -18,7 +18,7 @@ import numpy as np
 import pytest
 from scipy import ndimage
 
-from fab_agent.simasset import align, check, evidence, meshgeom, png, posed, raster, scene as scenemod, schema, sheets, views as V, viewcheck as vc
+from fab_agent.simasset import align, check, evidence, floorbg, meshgeom, png, posed, raster, scene as scenemod, schema, sheets, views as V, viewcheck as vc
 
 SCALE = 0.1  # metres per scan unit
 IMG = (400, 300)
@@ -92,9 +92,9 @@ def true_boxes(variant: str = "right") -> dict[str, tuple]:
     return boxes
 
 
-def true_parts(variant: str = "right") -> dict[str, tuple[np.ndarray, np.ndarray]]:
-    """name -> (vertices, triangles) of the object's boxes, each face cut into small squares."""
-    parts = {k: grid_box(*b) for k, b in true_boxes(variant).items()}
+def true_parts(variant: str = "right", step: float = 0.003) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """name -> (vertices, triangles) of the object's boxes, each face cut into squares of about `step`."""
+    parts = {k: grid_box(*b, step=step) for k, b in true_boxes(variant).items()}
     if variant in ("stretched", "scaled"):
         f = np.array([1.04, 1, 1]) if variant == "stretched" else np.full(3, 1.06)
         parts = {k: (v * f, t) for k, (v, t) in parts.items()}
@@ -130,13 +130,15 @@ def corner_uv(v: np.ndarray, t: np.ndarray) -> np.ndarray:
 INTERIOR_UV = np.array([0.02, 0.02])
 
 
-def write_asset(folder: Path, parts, tex: np.ndarray, merge=False, rename=False, rotate_deg=0.0, extra_xml="", mesh_attrs="") -> None:
-    """build/asset.xml, the meshes (with texture coordinates) and the texture of `parts`; the frame is turned by `rotate_deg` about z."""
+def write_asset(folder: Path, parts, tex: np.ndarray, merge=False, rename=False, rotate_deg=0.0, extra_xml="", mesh_attrs="", texture_shift_m=0.0) -> None:
+    """build/asset.xml, the meshes (with texture coordinates) and the texture of `parts`; the frame is turned by `rotate_deg` about z and
+    the texture slid along u by `texture_shift_m` of surface."""
     (folder / "build" / "meshes").mkdir(parents=True, exist_ok=True)
     (folder / "build" / "textures").mkdir(parents=True, exist_ok=True)
     png.write_rgb(folder / "build" / "textures" / "tex.png", tex)
     rz = rodrigues_z(rotate_deg)
-    items = [(name, (v, t, np.tile(INTERIOR_UV, (len(t), 3, 1)) if name == "interior" else corner_uv(v, t))) for name, (v, t) in parts.items()]
+    slide = np.array([0.5 * texture_shift_m / 0.14, 0.0])  # corner_uv maps 0.14 m of surface to half the texture
+    items = [(name, (v, t, np.tile(INTERIOR_UV, (len(t), 3, 1)) if name == "interior" else corner_uv(v, t) + slide)) for name, (v, t) in parts.items()]
     if merge:
         offsets = np.cumsum([0] + [len(v) for _, (v, _, _) in items])
         items = [("merged", (np.concatenate([v for _, (v, _, _) in items]), np.concatenate([t + o for (_, (_, t, _)), o in zip(items, offsets)]),
@@ -179,6 +181,42 @@ def with_floor(sc: raster.Scene) -> raster.Scene:
     ft = np.array([(0, 1, 2), (0, 2, 3)]) + len(sc.vertices)
     return raster.Scene(np.concatenate([sc.vertices, fv]), np.concatenate([sc.triangles, ft]), np.concatenate([sc.part, np.full(2, len(sc.names), np.int16)]),
                         sc.names + ["floor"], np.concatenate([sc.opaque, [True]]), np.concatenate([sc.colour, np.full((2, 3), 0.42)]))
+
+
+def test_the_renderer_draws_the_pixels_whose_centres_the_surface_covers():
+    """Against the exact intersection of every pixel's ray with every triangle: the same pixels, the same depth."""
+    rng = np.random.default_rng(0)
+    v = np.c_[rng.uniform(-0.5, 0.5, (300, 2)), rng.uniform(1, 2, 300)]
+    sc = raster.Scene.from_parts([("a", v, np.arange(300).reshape(-1, 3), False)])
+    K = np.array([[100.0, 0, 60], [0, 100, 45], [0, 0, 1]])
+    z, _ = raster.render_ids(sc, raster.Camera(K, np.eye(3), np.zeros(3), (120, 90)))
+    ys, xs = np.mgrid[0:90, 0:120]
+    ray = np.stack([(xs + 0.5 - 60) / 100, (ys + 0.5 - 45) / 100, np.ones((90, 120))]).reshape(3, -1)
+    best = np.full(ray.shape[1], np.inf)
+    for t in v.reshape(-1, 3, 3):
+        w = np.linalg.solve(t.T, ray)
+        hit = (w >= 0).all(axis=0)
+        best[hit] = np.minimum(best[hit], 1 / w[:, hit].sum(axis=0))
+    best = best.reshape(90, 120)
+    seen = np.isfinite(best)
+    assert (seen == np.isfinite(z)).all() and seen.any() and not seen.all()
+    assert np.abs(best[seen] - z[seen]).max() < 1e-6
+
+
+def test_the_outline_of_a_sphere_has_its_true_size():
+    """A fine mesh, whose triangles are smaller than a pixel: no outline swelling, no hole."""
+    n = 120
+    th, ph = np.meshgrid(np.linspace(0, np.pi, n), np.linspace(0, 2 * np.pi, 2 * n), indexing="ij")
+    v = 0.3 * np.stack([np.sin(th) * np.cos(ph), np.sin(th) * np.sin(ph), np.cos(th)], -1).reshape(-1, 3) + [0, 0, 2]
+    i = np.arange((n - 1) * 2 * n).reshape(n - 1, 2 * n)[:, :-1].ravel()
+    f = np.r_[np.c_[i, i + 1, i + 2 * n], np.c_[i + 1, i + 2 * n + 1, i + 2 * n]]
+    cam = raster.Camera(np.array([[300.0, 0, 160], [0, 300, 120], [0, 0, 1]]), np.eye(3), np.zeros(3), (320, 240))
+    _, t = raster.render_ids(raster.Scene.from_parts([("a", v, f, False)]), cam)
+    drawn = np.sqrt((t >= 0).sum() / np.pi)
+    true = 300 * 0.3 / np.sqrt(4 - 0.09)
+    assert abs(drawn - true) < 0.05
+    ys, xs = np.mgrid[0:240, 0:320]
+    assert (t[np.hypot(xs + 0.5 - 160, ys + 0.5 - 120) < true - 0.2] >= 0).all()
 
 
 def photograph(sc: raster.Scene, cam_spec, seed: int) -> np.ndarray:
@@ -411,6 +449,92 @@ def test_a_texture_gives_each_triangle_its_colour(tmp_path):
     assert on_mark.any() and c[on_mark].mean() < 0.1 < c[~on_mark].mean()
 
 
+# ---------------------------------------------------------------- the colour of large triangles
+
+def _flat_asset(tmp_path, tex, uv, size=0.1):
+    """A square of two triangles (side `size`, in the plane z = 0) with texture coordinates `uv` (4 corners) and the texture `tex`."""
+    folder = tmp_path / "flat"
+    (folder / "build" / "meshes").mkdir(parents=True)
+    (folder / "build" / "textures").mkdir()
+    png.write_rgb(folder / "build" / "textures" / "tex.png", tex)
+    corners = [(0, 0), (size, 0), (size, size), (0, size)]
+    text = "".join(f"v {x} {y} 0\n" for x, y in corners) + "".join(f"vt {u} {w}\n" for u, w in uv) + "f 1/1 2/2 3/3\nf 1/1 3/3 4/4\n"
+    (folder / "build" / "meshes" / "q.obj").write_text(text)
+    (folder / "build" / "asset.xml").write_text(
+        '<mujoco><asset><texture name="tex" type="2d" file="textures/tex.png" colorspace="sRGB"/><material name="m"><layer role="rgb" texture="tex"/></material>'
+        '<mesh name="q" file="meshes/q.obj"/></asset><worldbody><geom name="v_q" type="mesh" mesh="q" material="m"/></worldbody></mujoco>')
+    return folder
+
+
+def _piece_edge(sc) -> float:
+    span = sc.vertices.max(axis=0) - sc.vertices.min(axis=0)
+    return float(np.linalg.norm(span)) * posed.CELL_REL * scenemod.PIECE_CELLS
+
+
+def test_a_large_textured_triangle_is_cut_into_pieces_that_keep_its_geometry_and_its_texture_mean(tmp_path):
+    pytest.importorskip("cv2")
+    n = 256
+    tex = np.zeros((n, n, 3), np.uint8)
+    tex[:, : n // 2] = 255  # white left half, black right half, the edge at u = 0.5
+    folder = _flat_asset(tmp_path, tex, [(0, 0), (1, 0), (1, 1), (0, 1)])
+    sc = scenemod.load(folder)
+    a, b, c = (sc.vertices[sc.triangles[:, i]] for i in range(3))
+    assert len(sc.triangles) > 2000 and sc.colour.shape == (len(sc.triangles), 3)
+    assert np.isclose(sc.part_areas()[0], 0.01) and np.allclose(sc.vertices.min(axis=0), [0, 0, 0]) and np.allclose(sc.vertices.max(axis=0), [0.1, 0.1, 0])
+    longest = np.maximum.reduce([np.linalg.norm(b - a, axis=1), np.linalg.norm(c - b, axis=1), np.linalg.norm(a - c, axis=1)])
+    assert longest.max() <= _piece_edge(sc) * (1 + 1e-9) and (sc.face_normals[:, 2] > 0.999).all()  # no longer than a piece, still facing up
+    x = ((a + b + c) / 3)[:, 0]
+    g = sc.colour[:, 0]
+    assert (g[x < 0.049] > 0.999).all() and (g[x > 0.051] < 0.001).all()
+    straddle = (x >= 0.049) & (x <= 0.051)
+    assert straddle.any() and ((g[straddle] > 0.0) & (g[straddle] < 1.0)).any()  # the edge of the texture is a mean, not a jump inside a piece
+
+
+def test_a_piece_takes_the_mean_of_a_fine_texture_not_one_texel_of_it(tmp_path):
+    pytest.importorskip("cv2")
+    n = 1024
+    checks = (np.indices((n, n)).sum(axis=0) % 2 * 255).astype(np.uint8)
+    folder = _flat_asset(tmp_path, np.repeat(checks[..., None], 3, axis=2), [(0, 0), (1, 0), (1, 1), (0, 1)])
+    g = scenemod.load(folder).colour[:, 0]
+    assert 0.35 < g.min() and g.max() < 0.65  # a texel is 0 or 1
+
+
+def test_texels_outside_the_islands_do_not_colour_a_piece(tmp_path):
+    pytest.importorskip("cv2")
+    n = 32  # a piece is a fifth of a texel, so its mean is taken over one whole texel, which reaches past the island's edge
+    tex = np.zeros((n, n, 3), np.uint8)
+    tex[:] = (255, 0, 0)  # the empty space between islands is red
+    tex[:, :12] = 128  # the island, grey: its texture coordinates end inside texel 11, just short of the red texels
+    folder = _flat_asset(tmp_path, tex, [(0, 0), (11.9 / n, 0), (11.9 / n, 1), (0, 1)])
+    c = scenemod.load(folder).colour
+    assert np.allclose(c, 128 / 255, atol=0.01)
+
+
+def test_a_mesh_that_needs_no_cut_keeps_its_triangles_and_a_texture_that_repeats_is_read_in_its_first_repeat(tmp_path, monkeypatch):
+    pytest.importorskip("cv2")
+    tex = texture(mark=True, stripe=False)
+    a = tmp_path / "a"
+    box = grid_box((-0.05, -0.04, 0), (0.05, 0.04, 0.06))
+    write_asset(a, {"body": box}, tex)
+    monkeypatch.setattr(scenemod, "PIECE_CELLS", 100.0)
+    sc = scenemod.load(a)
+    assert len(sc.triangles) == len(box[1]) and len(sc.vertices) == len(box[0])
+    monkeypatch.undo()
+    flat = _flat_asset(tmp_path, tex, [(0, 0), (1, 0), (1, 1), (0, 1)])
+    moved = _flat_asset(tmp_path / "m", tex, [(3, -2), (4, -2), (4, -1), (3, -1)])
+    assert np.allclose(scenemod.load(flat).colour, scenemod.load(moved).colour)
+
+
+def test_the_piece_count_is_bounded_and_the_same_every_time(tmp_path, monkeypatch):
+    pytest.importorskip("cv2")
+    folder = _flat_asset(tmp_path, texture(mark=True, stripe=False), [(0, 0), (1, 0), (1, 1), (0, 1)])
+    monkeypatch.setattr(scenemod, "MAX_PIECES", 500)
+    sc = scenemod.load(folder)
+    assert 2 <= len(sc.triangles) <= 500 and np.isclose(sc.part_areas()[0], 0.01)
+    again = scenemod.load(folder)
+    assert np.array_equal(sc.colour, again.colour) and np.array_equal(sc.triangles, again.triangles)
+
+
 def test_the_renderer_draws_a_box_with_the_depth_it_has():
     sc = raster.Scene.from_parts([("b", *grid_box((-0.05, -0.05, 0), (0.05, 0.05, 0.1)), False)])
     k = np.array([[400.0, 0, 100], [0, 400.0, 100], [0, 0, 1]])
@@ -464,7 +588,7 @@ def test_the_right_object_passes_every_check_from_a_start_pose_a_few_degrees_off
     assert abs(ali["scale"] - 1) < 0.01 and not any(s["fails"] for s in ali["stretch"])
     assert result["error_floor"]["position"]["T_mm"] > 0.5 and surface["error_floor"]["T_mm"] > 0.5 and result["scan"]["scans"] == 2
     smallest = surface["smallest_provable_defect"]
-    assert smallest["offset_mm"] == pytest.approx(1.5 * surface["error_floor"]["T_mm"]) and smallest["patch_mm"] > 0 and smallest["above_floor_mm"] > 0
+    assert smallest["offset_mm"] == pytest.approx(2 * surface["error_floor"]["T_mm"]) and smallest["patch_mm"] > 0 and smallest["above_floor_mm"] > 0
     # the size error a pass accepts: the declared uncertainty and three standard errors of the fitted scale, the limit of view_alignment
     assert ali["scale_limit"] == pytest.approx(0.02 + 3 * ali["scale_standard_error"]) and ali["scale_standard_error"] > 0
     assert smallest["size_error_mm"] == pytest.approx(ali["scale_limit"] * result["scan"]["size_m"] * 1e3)
@@ -480,6 +604,40 @@ def test_the_numbers_do_not_depend_on_the_number_of_processes(right):
 
 
 # ---------------------------------------------------------------- the defects, each in its check at its place
+
+COARSE = 0.04  # metres: the faces of the coarse object's boxes are cut into squares of this size, a handful of triangles each
+
+
+@pytest.fixture(scope="module")
+def coarse(tmp_path_factory, world):
+    """The right object as a mesh of few large triangles with the same texture, from the same start pose as `right`."""
+    folder = make_asset(tmp_path_factory.mktemp("coarse"), world, "right", parts=true_parts("right", step=COARSE), start_error_deg=8.0, start_error_m=(0.012, -0.01, 0.006))
+    result = analyse(folder)
+    return folder, result, entries(folder, result)
+
+
+def test_a_coarse_mesh_and_a_fine_one_with_the_same_texture_get_the_same_verdict(right, coarse):
+    fine_triangles = sum(len(t) for _, t in true_parts("right").values())
+    coarse_triangles = sum(len(t) for _, t in true_parts("right", step=COARSE).values())
+    assert coarse_triangles * 20 < fine_triangles
+    assert statuses(coarse[2]) == statuses(right[2]) and set(statuses(coarse[2]).values()) == {"pass"}, {n: e.get("reason") or e.get("measured") for n, e in coarse[2].items() if e["status"] != "pass"}
+    assert not any(coarse[1]["clusters"].values())
+
+
+def test_a_coarse_mesh_whose_texture_is_shifted_4_mm_does_not_pass(tmp_path, world):
+    folder = make_asset(tmp_path, world, "right", parts=true_parts("right", step=COARSE), xml={"texture_shift_m": 0.004})
+    result = analyse(folder)
+    assert not_passed(entries(folder, result)), statuses(entries(folder, result))
+
+
+def test_a_coarse_mesh_with_a_missing_mark_and_a_painted_stripe_fails_where_they_are(tmp_path, world):
+    folder = make_asset(tmp_path, world, "right", parts=true_parts("right", step=COARSE), tex=texture(mark=False, stripe=True))
+    result = analyse(folder)
+    es = entries(folder, result)
+    assert es["view_extra"]["status"] == "fail" and es["view_missing"]["status"] == "fail"
+    assert near(result["clusters"]["extra"], [0.0, 0.025, 0.065], 0.03)
+    assert near(result["clusters"]["missing"], [-0.019, 0.0, 0.06], 0.03)
+
 
 def test_a_painted_band_is_extra_and_a_missing_mark_is_missing(defects):
     _, result, es = defects
@@ -528,7 +686,10 @@ def test_the_defects_are_the_same_with_parts_renamed(tmp_path, world, defects):
     folder = make_asset(tmp_path, world, "bump", parts=parts, xml={"rename": True})
     result = analyse(folder)
     bump = near([c for c in result["surface"]["unproven"] if c["suspect"]], [-0.015, -0.031, 0.066], 0.02)
-    assert bump and near(result["clusters"]["extra"], [-0.015, -0.031, 0.066], 0.02)
+    # the bump wears the pattern of the surface below it: the pictures show that pattern, but not at the bump's height
+    flagged = {ch for ch in ("position", "extra") if near(result["clusters"][ch], [-0.015, -0.031, 0.066], 0.02)}
+    es = entries(folder, result)
+    assert bump and flagged and all(es[f"view_{ch}"]["status"] == "fail" for ch in flagged)
 
 
 # ---------------------------------------------------------------- too little evidence is not_run
@@ -1071,10 +1232,23 @@ def test_the_verdict_does_not_depend_on_how_the_parts_are_split_or_named(tmp_pat
     _, result, es = defects
     folder = make_asset(tmp_path, world, "defects", tag="merged", parts=defect_parts(), tex=texture(mark=False, stripe=True), xml={"merge": True})
     merged = analyse(folder)
-    assert statuses(entries(folder, merged)) == statuses(es)
-    for ch in ("position", "extra", "missing"):
-        a, b = result["cluster_counts"][ch], merged["cluster_counts"][ch]
-        assert abs(a - b) <= max(1, 0.2 * a), (ch, a, b)
+    floors = [r["error_floor"]["position"] for r in (result, merged)]
+    assert abs(floors[0]["T_mm"] - floors[1]["T_mm"]) <= 0.1 * floors[0]["T_mm"], floors
+    a, b = statuses(es), statuses(entries(folder, merged))
+    judged = ["position", "extra", "missing"]
+    if not all(f["usable"] for f in floors):  # so many defects bring the error floor to its ceiling: a hair over it, what rests on positions is not judged, and never passed
+        for s, f in zip((a, b), floors):
+            assert f["usable"] or (s["view_position"], s["view_alignment"]) == ("not_run", "not_run"), (s, f)
+        a, b = ({k: v for k, v in s.items() if k not in ("view_position", "view_alignment")} for s in (a, b))
+        judged.remove("position")
+    assert a == b and "fail" in a.values()
+    for ch in judged:
+        a, b = result["clusters"][ch], merged["clusters"][ch]  # the area flagged and its places; how neighbouring cells link into patches turns on single cells
+        cells = [sum(q["cells"] for q in x) for x in (a, b)]
+        assert abs(cells[0] - cells[1]) <= max(3, 0.1 * cells[0]), (ch, cells)
+        for x, other in ((a, b), (b, a)):
+            for q in x:
+                assert q["cells"] < 6 or near(other, np.array(q["centre_asset_m"]), within=0.012), (ch, q["cells"], q["centre_asset_m"])
 
 
 # ---------------------------------------------------------------- what the scene reads
@@ -1276,6 +1450,76 @@ def test_a_1_4_mm_plate_on_the_floor_does_not_raise_the_proven_share(right, plat
     a, b = right[1]["surface"], plated[1]["surface"]
     assert b["model_area_cm2"] == pytest.approx(a["model_area_cm2"], rel=0.05) and b["proven_share"] <= a["proven_share"] + 0.005
     assert plated[2]["view_depth"]["status"] == "pass"
+
+
+def light_window(rng, step=0.5, size=25, pad=3):
+    """(render window, its light terms, known pixels, picture of it with a step of light between two faces) of a textured edge between two faces of one colour."""
+    import cv2
+    big = size + 2 * pad
+    pattern = cv2.GaussianBlur(rng.normal(0, 1, (big, big)).astype(np.float32), (0, 0), 1.3)
+    render = 0.5 + 0.06 * pattern / pattern.std()
+    left = np.arange(big) < big // 2
+    facing = np.zeros((big, big, 4), np.float32)
+    facing[..., 0] = 1
+    facing[:, left, 1], facing[:, ~left, 2] = 1, 1
+    photo = render + np.where(left, step, 0)[None] + rng.normal(0, 0.004, render.shape)
+    cut = np.s_[pad:pad + size, pad:pad + size]
+    return render, facing, cut, photo
+
+
+def test_a_step_of_light_between_two_faces_does_not_hide_the_pattern():
+    pytest.importorskip("cv2")
+    for seed in range(5):
+        render, facing, cut, photo = light_window(np.random.RandomState(seed))
+        known = np.ones(render[cut].shape, bool)
+        plain = np.corrcoef(render[cut].ravel(), photo[cut].ravel())[0, 1]
+        assert plain < posed.NEAR_NCC_MAX and posed.under_light(render[cut], photo, facing[cut], known, 2.0) > 0.95
+
+
+def test_a_pattern_an_outline_or_a_shift_the_picture_lacks_is_not_found_under_the_light():
+    pytest.importorskip("cv2")
+    for seed in range(5):
+        rng = np.random.RandomState(seed)
+        render, facing, cut, photo = light_window(rng)
+        known = np.ones(render[cut].shape, bool)
+        other = light_window(np.random.RandomState(100 + seed))[3]
+        assert posed.under_light(render[cut], other, facing[cut], known, 2.0) < posed.NEAR_NCC_MAX  # another print
+        assert posed.under_light(render[cut], np.roll(photo, 6, 0), facing[cut], known, 2.0) < posed.NEAR_NCC_MAX  # the print moved further than the reach
+        part = photo.copy()
+        part[14:] = 0.95  # the part the model has here ends in the picture, which shows a white floor
+        assert posed.under_light(render[cut], part, facing[cut], known, 2.0) < posed.NEAR_NCC_MAX
+
+
+def test_a_window_without_a_pattern_of_its_own_or_with_a_guessed_background_is_left_to_the_plain_comparison():
+    pytest.importorskip("cv2")
+    render, facing, cut, photo = light_window(np.random.RandomState(0))
+    known = np.ones(render[cut].shape, bool)
+    assert posed.under_light(np.full_like(render[cut], 0.5), photo, facing[cut], known, 2.0) == -1
+    known[:, 8:] = False
+    assert posed.under_light(render[cut], photo, facing[cut], known, 2.0) == -1
+
+
+def test_a_point_is_seen_against_the_four_pixel_centres_around_it():
+    """A slanted plane is seen everywhere, and a point behind a nearer plate is seen only within a pixel of the plate's edge."""
+    cam = raster.Camera(np.array([[100.0, 0, 32], [0, 100.0, 32], [0, 0, 1]]), np.eye(3), np.zeros(3), (64, 64))
+    rng = np.random.RandomState(0)
+    u, v = rng.uniform(4, 60, (2, 4000))
+    ys, xs = np.mgrid[0:64, 0:64] + 0.5
+
+    def points(depth):
+        return np.stack([(u - 32) / 100 * depth, (v - 32) / 100 * depth, depth], 1)
+
+    normal = np.array([-0.98, 0.0, 0.2])  # a steep plane: the depth changes much within a pixel
+    normal /= np.linalg.norm(normal)
+    ray = lambda x, y: (np.stack([(x - 32) / 100, (y - 32) / 100, np.ones_like(x)], -1) @ normal)
+    offset = 1.0 * normal[2] * 1.0
+    keep = ray(u, v) > 0.02
+    grid = np.where(ray(xs, ys) > 0.01, offset / np.where(ray(xs, ys) > 0.01, ray(xs, ys), 1), np.inf)
+    p = points(np.where(keep, offset / np.where(keep, ray(u, v), 1), 1.0))
+    assert evidence.visible_from(p[keep], np.tile(normal, (keep.sum(), 1)), cam, grid, 1e-6)[0].all()
+    plate = np.where(xs < 30, 1.0, np.inf)  # covers the pixels left of column 30
+    seen = evidence.visible_from(points(np.full(len(u), 1.1)), np.tile([0, 0, -1.0], (len(u), 1)), cam, plate, 1e-6)[0]
+    assert seen[u > 30].all() and not seen[u < 29.4].any()
 
 
 def test_the_visible_area_does_not_depend_on_the_step_of_the_samples(right):
@@ -1613,3 +1857,281 @@ def test_a_direction_to_photograph_from_is_left_out_when_the_normals_cancel_and_
 def test_a_share_is_not_rounded_to_the_limit_it_is_under():
     assert vc._share_text(0.246, 0.25) == "24.6 %" and vc._share_text(0.2499, 0.25) == "24.99 %" and vc._share_text(0.1, 0.25) == "10 %"
     assert vc._share_text(0.25, 0.25) == "25 %" and vc._share_text(0.0504, 0.05) == "5.04 %"
+
+
+# ---------------------------------------------------------------- the floor behind the model comes from the pictures
+
+BUSY_SQUARE = 0.008  # metres: the floor is printed with random grey squares of this edge round the object, plain beyond
+BUSY_HALF = 0.24
+
+
+def busy_floor_scene(sc: raster.Scene, pole=None) -> raster.Scene:
+    """The object on a floor of random grey squares; `pole` = (low, high) corners of a dark box standing on it."""
+    rng = np.random.default_rng(5)
+    n = int(round(2 * BUSY_HALF / BUSY_SQUARE))
+    g = np.linspace(-BUSY_HALF, BUSY_HALF, n + 1)
+    gx, gy = np.meshgrid(g, g)
+    verts = np.stack([gx.ravel(), gy.ravel(), np.zeros(gx.size)], 1)
+    i = (np.arange(n)[:, None] * (n + 1) + np.arange(n)[None]).ravel()
+    tris = np.concatenate([np.c_[i, i + 1, i + n + 2], np.c_[i, i + n + 2, i + n + 1]])
+    grey = np.tile(rng.uniform(0.08, 0.95, n * n), 2)
+    rim = [(-2, -2, -BUSY_HALF, 2), (BUSY_HALF, -2, 2, 2), (-BUSY_HALF, -2, BUSY_HALF, -BUSY_HALF), (-BUSY_HALF, BUSY_HALF, BUSY_HALF, 2)]
+    for x0, y0, x1, y1 in rim:
+        k = len(verts)
+        verts = np.concatenate([verts, [[x0, y0, 0], [x1, y0, 0], [x1, y1, 0], [x0, y1, 0]]])
+        tris = np.concatenate([tris, [[k, k + 1, k + 2], [k, k + 2, k + 3]]])
+        grey = np.concatenate([grey, [0.42, 0.42]])
+    names, part, opaque = list(sc.names), [sc.part], list(sc.opaque)
+    colour = [sc.colour]
+    vs, ts = [sc.vertices], [sc.triangles]
+    off = len(sc.vertices)
+    vs.append(verts)
+    ts.append(tris + off)
+    part.append(np.full(len(tris), len(names), np.int16))
+    names.append("floor")
+    opaque.append(True)
+    colour.append(np.repeat(grey[:, None], 3, 1))
+    off += len(verts)
+    if pole is not None:
+        pv, pt = grid_box(*pole, step=0.01)
+        vs.append(pv)
+        ts.append(pt + off)
+        part.append(np.full(len(pt), len(names), np.int16))
+        names.append("pole")
+        opaque.append(True)
+        colour.append(np.full((len(pt), 3), 0.03))
+    return raster.Scene(np.concatenate(vs), np.concatenate(ts), np.concatenate(part), names, np.array(opaque), np.concatenate(colour))
+
+
+def grey_of(rgb: np.ndarray) -> np.ndarray:
+    return rgb[..., 0].astype(np.float32) / 255
+
+
+@pytest.fixture(scope="module")
+def busy_world(tmp_path_factory, world):
+    """The pictures of the true object on the busy floor, with the plain-floor world's scans."""
+    pytest.importorskip("cv2")
+    root = tmp_path_factory.mktemp("busy_world")
+    floor_scene = busy_floor_scene(scenemod.load(world["root"] / "truth"))
+    (root / "images").mkdir()
+    for i, c in enumerate(world["cams"]):
+        png.write_rgb(root / "images" / f"{c['id']}.png", photograph(floor_scene, c, 100 + i))
+    for name in ("scan_a", "scan_b"):
+        shutil.copy(world["root"] / f"{name}.npz", root / f"{name}.npz")
+    return {"root": root, "cams": world["cams"]}
+
+
+class FloorPictures:
+    """Pictures of the object (and, when given, a part the model lacks) on the busy floor from every second camera, in the asset frame
+    where the floor is the plane z = 0."""
+
+    def __init__(self, world, pole=None, count=36):
+        self.model = scenemod.load(world["root"] / "truth")
+        scene = busy_floor_scene(self.model, pole)
+        self.specs = world["cams"][:CAMERAS][::2][:count]
+        k = np.array([[FOCAL, 0, IMG[0] / 2], [0, FOCAL, IMG[1] / 2], [0, 0, 1.0]])
+        self.cams = [raster.Camera(k, c["r_asset"], c["t_asset"], IMG) for c in self.specs]
+        self.gray = [grey_of(photograph(scene, c, 300 + i)) for i, c in enumerate(self.specs)]
+        self.pole_scene = scene
+        self.rend = posed.render_all(self.model, self.cams, 1)
+        self.size = 0.15
+        self.cell = self.size * posed.CELL_REL
+
+    def pictures(self, gray=None, ignore=None):
+        return [posed.Picture(f"p{i}", g, c, i % 2, None) for i, (g, c) in enumerate(zip(gray or self.gray, self.cams))]
+
+    def build(self, gray=None, hide=None, up=(0.0, 0.0, 1.0), offset=0.0):
+        return floorbg.build(self.pictures(gray), self.rend, np.array(up), offset, self.model.vertices, self.size, self.cell, posed.pmap, 1,
+                             hide, 0.004 if hide is not None else 0.0)
+
+
+@pytest.fixture(scope="module")
+def floor_pictures(world):
+    pytest.importorskip("cv2")
+    return FloorPictures(world)
+
+
+def texel_centres(fl) -> np.ndarray:
+    """(ny, nx, 3) world positions of the floor texels' centres."""
+    ny, nx = fl.shape
+    u, v = np.meshgrid(fl.origin[0] + (np.arange(nx) + 0.5) * fl.texel, fl.origin[1] + (np.arange(ny) + 0.5) * fl.texel)
+    return u[..., None] * fl.axes[0] + v[..., None] * fl.axes[1] + fl.offset * fl.up
+
+
+def outside_the_model(fp: FloorPictures, k: int, grow: int = 6) -> np.ndarray:
+    import cv2
+    s = (fp.rend[k][1] >= 0).astype(np.uint8)
+    return cv2.dilate(s, np.ones((2 * grow + 1, 2 * grow + 1), np.uint8)) == 0
+
+
+def test_the_floor_drawn_behind_the_model_is_the_floor_the_picture_shows(floor_pictures):
+    fp = floor_pictures
+    fl = fp.build()
+    assert fl is not None and fl.stats["agreeing"] > 0.5 * fl.stats["texels"]
+    lum = fp.model.colour @ posed.LUM
+    new, old = [], []
+    for k in (0, 7, 13, 22, 31):
+        bg = fl.background(k, fp.cams[k], IMG)
+        _, drawn, *_ = posed.flat_render(lum, fp.gray[k], fp.cams[k], *fp.rend[k], fp.cell, bg)
+        _, guess, *_ = posed.flat_render(lum, fp.gray[k], fp.cams[k], *fp.rend[k], fp.cell, None)
+        sel = bg[1] & outside_the_model(fp, k)
+        assert sel.sum() > 5000
+        new.append(np.abs(drawn - fp.gray[k])[sel].mean())
+        old.append(np.abs(guess - fp.gray[k])[sel].mean())
+    assert max(new) < 0.05 and np.mean(new) < 0.5 * np.mean(old), (new, old)
+
+
+def test_a_picture_is_not_compared_with_a_background_made_from_itself(floor_pictures):
+    """A dark disc painted into one picture outside the model (a part that only this picture shows) is not in the floor drawn for it."""
+    import cv2
+    fp = floor_pictures
+    k = 4
+    painted = [g.copy() for g in fp.gray]
+    cv2.circle(painted[k], (330, 220), 18, 0.0, -1)
+    fl = fp.build(painted)
+    bg, valid, _ = fl.background(k, fp.cams[k], IMG)
+    disc = np.zeros(IMG[::-1], np.uint8)
+    cv2.circle(disc, (330, 220), 18, 1, -1)
+    sel = (disc > 0) & valid
+    assert sel.sum() > 400
+    assert np.abs(bg - fp.gray[k])[sel].mean() < 0.15 and bg[sel].mean() > 0.2  # the floor under the disc, not the disc (0)
+    assert np.abs(bg - fp.gray[k])[sel].mean() < np.abs(painted[k] - fp.gray[k])[sel].mean()
+
+
+def test_texels_the_pictures_disagree_on_are_not_drawn(floor_pictures):
+    """A shadow-like patch at one place on the floor that every second picture paints dark and the others bright: the pictures disagree."""
+    import cv2
+    fp = floor_pictures
+    painted = [g.copy() for g in fp.gray]
+    square = np.array([[0.07, -0.10, 0], [0.12, -0.10, 0], [0.12, -0.05, 0], [0.07, -0.05, 0]])
+    for k, (g, cam) in enumerate(zip(painted, fp.cams)):
+        u, v, _ = cam.project(square)
+        cv2.fillConvexPoly(g, np.stack([u - 0.5, v - 0.5], 1).round().astype(np.int32), 0.02 if k % 2 else 0.98)
+    fl = fp.build(painted)
+    X = texel_centres(fl)
+    gx, gy = X[..., 0], X[..., 1]
+    inside = (gx > 0.075) & (gx < 0.115) & (gy > -0.095) & (gy < -0.055)
+    use = fl.usable.reshape(fl.shape)
+    assert inside.sum() > 1000 and use[inside].mean() < 0.1 and use[~inside & (np.abs(gx) < 0.2) & (np.abs(gy) < 0.2)].mean() > 0.6
+
+
+def test_every_picture_is_drawn_at_its_own_exposure(floor_pictures):
+    fp = floor_pictures
+    rng = np.random.default_rng(3)
+    gains, levels = rng.uniform(0.7, 1.3, len(fp.gray)), rng.uniform(-0.1, 0.1, len(fp.gray))
+    fl = fp.build([np.clip(g * a + b, 0, 1).astype(np.float32) for g, a, b in zip(fp.gray, gains, levels)])
+    lum = fp.model.colour @ posed.LUM
+    errors = []
+    for k in (1, 9, 20, 30):
+        bg = fl.background(k, fp.cams[k], IMG)
+        sel = bg[1] & outside_the_model(fp, k)
+        picture = np.clip(fp.gray[k] * gains[k] + levels[k], 0, 1)
+        errors.append(float(np.abs(bg[0] - picture)[sel].mean()))
+    assert max(errors) < 0.06, errors
+
+
+def test_a_floor_no_picture_shows_is_not_built_and_the_render_keeps_the_picture_background(floor_pictures):
+    fp = floor_pictures
+    assert fp.build(up=(0.0, 0.0, 1.0), offset=-5.0) is None
+    lum = fp.model.colour @ posed.LUM
+    k = 3
+    nothing = (np.zeros(IMG[::-1], np.float32), np.zeros(IMG[::-1], bool))
+    a = posed.flat_render(lum, fp.gray[k], fp.cams[k], *fp.rend[k], fp.cell, None)
+    b = posed.flat_render(lum, fp.gray[k], fp.cams[k], *fp.rend[k], fp.cell, nothing)
+    assert np.array_equal(a[1], b[1])
+
+
+def test_a_part_the_model_lacks_is_not_drawn_into_the_floor_when_the_scan_shows_it(world):
+    """A dark pole stands on the floor beside the model, which has no pole. In every picture the floor drawn where the pole is shows the floor
+    behind it, not the pole, and the texels under the pole are not used, because the scan's points of the pole hide them."""
+    pole = ((0.075, -0.075, 0.0), (0.087, -0.063, 0.08))
+    fp = FloorPictures(world, pole)
+    reference = FloorPictures(world)
+    pv, pt = grid_box(*pole, step=0.004)
+    points, _ = meshgeom.sample_surface(pv, pt, 6000, np.random.default_rng(2))
+    first = len(fp.pole_scene.triangles) - len(grid_box(*pole, step=0.01)[1])
+    fl = fp.build(hide=points)
+    dark, error, seen = 0, [], 0
+    for k in range(0, len(fp.cams), 3):
+        bg, valid, _ = fl.background(k, fp.cams[k], IMG)
+        _, tri = raster.render_ids(fp.pole_scene, fp.cams[k])
+        sel = (tri >= first) & valid & outside_the_model(fp, k, 3)
+        seen += int(sel.sum())
+        dark += int((bg[sel] < 0.08).sum())
+        error.append(np.abs(bg - reference.gray[k])[sel].mean() if sel.any() else 0.0)
+    assert seen > 1500 and dark < 0.03 * seen and max(error) < 0.2, (seen, dark, error)
+    X = texel_centres(fl)
+    gx, gy = X[..., 0], X[..., 1]
+    foot = (gx > 0.077) & (gx < 0.085) & (gy > -0.073) & (gy < -0.065)
+    assert foot.sum() > 50 and not fl.usable.reshape(fl.shape)[foot].any()
+
+
+@pytest.fixture(scope="module")
+def busy_right(tmp_path_factory, busy_world):
+    folder = make_asset(tmp_path_factory.mktemp("busy_right"), busy_world, "right", start_error_deg=8.0, start_error_m=(0.012, -0.01, 0.006))
+    result = analyse(folder)
+    return folder, result, entries(folder, result)
+
+
+def test_a_right_model_on_a_busy_floor_passes_every_check_with_the_floor_drawn_from_the_pictures(busy_right):
+    _, result, es = busy_right
+    assert statuses(es) == {"view_alignment": "pass", "view_depth": "pass", "view_position": "pass", "view_extra": "pass",
+                            "view_missing": "pass", "view_coverage": "pass", "view_clear": "pass"}, {n: e.get("reason") or e.get("measured") for n, e in es.items() if e["status"] != "pass"}
+    fp = result["floor_picture"]
+    assert fp["used"] and fp["agreeing"] > 0.5 * fp["texels"]
+    assert not any(result["clusters"].values()) and abs(result["alignment"]["scale"] - 1) < 0.01
+    assert result["error_floor"]["position"]["T_mm"] < 0.01 * result["scan"]["size_m"] * 1e3
+
+
+@pytest.fixture(scope="module")
+def busy_removed(tmp_path_factory, busy_world):
+    parts = true_parts("right")
+    for name in ("pad", "knob", "frame_left", "frame_bottom"):
+        del parts[name]
+    return run_asset(tmp_path_factory, busy_world, "busy_removed", parts=parts)
+
+
+def test_parts_left_out_of_the_model_are_found_on_a_busy_floor_as_on_a_plain_one(removed, busy_removed):
+    (_, plain, pes), (_, busy, bes) = removed, busy_removed
+    assert statuses(bes) == statuses(pes) and bes["view_depth"]["status"] == "fail"
+    for place in ([0.056, 0.0, 0.009], [0.0, 0.0475, 0.03], [0.054, -0.0275, 0.038], [0.054, 0.0, 0.0225]):
+        for result in (plain, busy):
+            hit = [c for c in result["surface"]["missing"] if np.all(np.array(c["bbox_asset_mm"]["min"]) - 12 <= np.array(place) * 1e3) and np.all(np.array(place) * 1e3 <= np.array(c["bbox_asset_mm"]["max"]) + 12)]
+            assert hit and hit[0]["distance_mm"] > result["surface"]["error_floor"]["T_mm"], place
+    for ch in ("position", "extra", "missing"):
+        assert len(busy["clusters"][ch]) >= len(plain["clusters"][ch]) or not plain["clusters"][ch], ch
+
+
+PLATE = ((0.066, -0.03, 0.0), (0.09, 0.03, 0.004))  # a flat plate on the floor in front of the pad: in the model, not in the pictures
+
+
+@pytest.fixture(scope="module")
+def busy_plated(tmp_path_factory, world, busy_world):
+    parts = true_parts("right")
+    parts["plate"] = grid_box(*PLATE)
+    return run_asset(tmp_path_factory, world, "plain_plated", parts=parts), run_asset(tmp_path_factory, busy_world, "busy_plated", parts=parts)
+
+
+def test_a_plate_the_model_has_and_the_pictures_lack_is_not_passed_on_a_busy_floor(busy_plated):
+    (_, plain, pes), (_, busy, bes) = busy_plated
+    assert not_passed(pes) and not_passed(bes)
+    assert all(bes[n]["status"] == "fail" for n, e in pes.items() if e["status"] == "fail"), (statuses(pes), statuses(bes))
+    place = np.mean(PLATE, axis=0)
+    for result, es in ((plain, pes), (busy, bes)):
+        assert near(result["surface"]["extra"] + result["surface"]["unproven"] + result["clusters"]["extra"], place, 0.03), es
+
+
+def test_the_floor_drawn_for_a_picture_is_the_median_of_the_other_pictures_and_needs_enough_of_them():
+    values = np.tile(np.array([0, 1, 2, 3, 10, 11, 12], np.float32), (36, 1))  # every texel: picture k gives the value in column k
+    counts, usable = np.full(36, 7), np.ones(36, bool)
+    floor = floorbg.Floor(np.array([0.0, 0, 1]), 0.0, np.array([[1.0, 0, 0], [0, 1.0, 0]]), np.array([-0.03, -0.03]), 0.01, (6, 6), values, np.sort(values, axis=1),
+                          counts, usable, np.ones(7), np.zeros(7))
+    cam = raster.Camera(np.array([[300.0, 0, 100], [0, 300, 75], [0, 0, 1]]), np.diag([1.0, -1, -1]), np.array([0.0, 0, 0.3]), (200, 150))
+    for k, others in ((0, 6.5), (3, 6.0), (4, 2.5), (6, 2.5)):  # the median of the six others, never of all seven (which is 3)
+        value, valid, _ = floor.background(k, cam, (200, 150))
+        assert valid[75, 100] and value[75, 100] == pytest.approx(others)
+    assert not floor.background(0, cam, (200, 150))[1][0, 0]  # a ray that meets no texel
+    few = floorbg.Floor(floor.up, 0.0, floor.axes, floor.origin, 0.01, (6, 6), values, floor.ordered, np.full(36, floorbg.MIN_VIEWS), usable, np.ones(7), np.zeros(7))
+    assert not few.background(0, cam, (200, 150))[1][75, 100]  # self counted among the 5 given: 4 others are too few
+    split = floorbg.Floor(floor.up, 0.0, floor.axes, floor.origin, 0.01, (6, 6), values, floor.ordered, counts, np.zeros(36, bool), np.ones(7), np.zeros(7))
+    assert not split.background(0, cam, (200, 150))[1].any()

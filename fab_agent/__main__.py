@@ -27,6 +27,8 @@
       geometry queries (see fab_agent/assembly/cli.py)
   python -m fab_agent simasset build|check|render|compare FOLDER ...
       a Blender script plus facts becomes a MuJoCo asset drawn with Filament (see fab_agent/simasset/cli.py)
+  python -m fab_agent simasset scan CAPTURE_DIR ASSET_DIR | sheet -o FILE.pdf
+      a video, photos and one known length become the posed views `check` compares the asset with; the printable marker sheet
   python -m fab_agent make "REQUEST" [--photo FILE ...] [--printer mock|NAME]
       design, slice and check a part from a text request; prints JSON on stdout (status: questions, ready,
       checks_failed or error) and progress on stderr; exits 0 for questions and ready

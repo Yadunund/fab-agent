@@ -1,7 +1,8 @@
 """A deterministic software renderer for pinhole cameras: depth, face normal, part and triangle buffers (numpy only).
 
-Triangles are filled by dense barycentric lattices (at most `SPACING_PX` apart) that are splatted into a z-buffer, so there
-is no GPU, no random number and no dependency beyond numpy. Both sides of every triangle are drawn.
+A pixel shows a triangle that covers its centre, so an outline lies where it lies in a picture, to within half a pixel either way and
+without bias: a pixel that is only touched is not drawn. The depth is that of the triangle's plane at the pixel's centre. There is no
+GPU, no random number and no dependency beyond numpy. Both sides of every triangle are drawn.
 
 Camera: X_cam = R X + t, x right, y down, z forward; u = cx + fx x/z, v = cy + fy y/z (see `fit`).
 """
@@ -13,10 +14,10 @@ from functools import cached_property
 
 import numpy as np
 
-SPACING_PX = 0.7  # largest distance between lattice points of a triangle on the screen
-MAX_SUBDIVISIONS = 400
+EDGE_PX = 1e-6  # a centre this close to an edge is covered, so that rounding opens no gap between neighbours
 NEAR_M = 0.005
-CHUNK_POINTS = 4_000_000
+CHUNK_PIXELS = 4_000_000
+CHUNK_TRIANGLES = 200_000  # about 800 bytes a triangle while its rows are worked out
 
 
 @dataclass
@@ -105,31 +106,58 @@ class Scene:
         return n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-30)
 
 
-def _lattice(m: int) -> np.ndarray:
-    i, j = np.meshgrid(np.arange(m + 1), np.arange(m + 1), indexing="ij")
-    keep = i + j <= m
-    return np.stack([i[keep], j[keep]], axis=1) / m
+def _spread(first: np.ndarray, count: np.ndarray):
+    """(owner, value) of the runs first[i], first[i] + 1, ... of count[i] values."""
+    owner = np.repeat(np.arange(len(count)), count)
+    return owner, first[owner] + np.arange(len(owner)) - np.repeat(np.cumsum(count) - count, count)
 
 
-def _lattice_points(uvz: np.ndarray, sel: np.ndarray, width: int, height: int):
-    """Yield (triangle indices, pixel index, depth) chunks of the lattice points of triangles `sel` that fall in the image."""
-    a, b, c = uvz[sel, 0], uvz[sel, 1], uvz[sel, 2]
-    edge = np.maximum.reduce([np.linalg.norm((b - a)[:, :2], axis=1), np.linalg.norm((c - b)[:, :2], axis=1),
-                              np.linalg.norm((a - c)[:, :2], axis=1)])
-    sub = np.clip(np.ceil(edge / SPACING_PX).astype(int), 1, MAX_SUBDIVISIONS)
-    for m in np.unique(sub):
-        grp = np.nonzero(sub == m)[0]
-        lat = _lattice(int(m))
-        per = max(1, CHUNK_POINTS // len(lat))
-        for s in range(0, len(grp), per):
-            g = grp[s:s + per]
-            w1, w2 = lat[:, 0][None, :, None], lat[:, 1][None, :, None]
-            p = (1 - w1 - w2) * a[g][:, None, :] + w1 * b[g][:, None, :] + w2 * c[g][:, None, :]
-            u = np.floor(p[..., 0]).astype(np.int64)
-            v = np.floor(p[..., 1]).astype(np.int64)
-            ok = (u >= 0) & (u < width) & (v >= 0) & (v < height)
-            tri = np.broadcast_to(sel[g][:, None], ok.shape)
-            yield tri[ok], (v * width + u)[ok], p[..., 2][ok], np.broadcast_to(np.arange(len(lat))[None, :], ok.shape)[ok]
+def covered(uvz: np.ndarray, sel: np.ndarray, width: int, height: int, perspective: bool = True):
+    """Yield (triangle indices, pixel index, depth) chunks of the pixels whose centres the triangles `sel` cover; `uvz` is (n, 3, 3).
+
+    With `perspective` the inverse depth is linear on the screen (a pinhole camera), else the depth is (a parallel projection)."""
+    if len(sel) > CHUNK_TRIANGLES:
+        for s in range(0, len(sel), CHUNK_TRIANGLES):
+            yield from covered(uvz, sel[s:s + CHUNK_TRIANGLES], width, height, perspective)
+        return
+    t = uvz[sel]
+    lo = np.clip(np.ceil(t[:, :, 1].min(axis=1) - 0.5 - EDGE_PX), 0, height).astype(np.int64)
+    hi = np.clip(np.floor(t[:, :, 1].max(axis=1) - 0.5 + EDGE_PX), -1, height - 1).astype(np.int64)
+    d1, d2 = t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]
+    det = d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0]
+    use = np.nonzero((hi >= lo) & (np.abs(det) > 1e-12))[0]
+    owner, row = _spread(lo[use], (hi - lo + 1)[use])
+    owner = use[owner]
+    y = row + 0.5
+    left, right = np.full(len(row), np.inf), np.full(len(row), -np.inf)
+    for i, j in ((0, 1), (1, 2), (2, 0)):  # where the row through the centres enters and leaves the triangle
+        p, q = t[owner, i], t[owner, j]
+        dy = q[:, 1] - p[:, 1]
+        meets = (y >= np.minimum(p[:, 1], q[:, 1]) - EDGE_PX) & (y <= np.maximum(p[:, 1], q[:, 1]) + EDGE_PX)
+        level = np.abs(dy) < EDGE_PX
+        s = np.clip((y - p[:, 1]) / np.where(level, 1.0, dy), 0, 1)
+        x = p[:, 0] + s * (q[:, 0] - p[:, 0])
+        left = np.where(meets, np.minimum(left, np.where(level, np.minimum(p[:, 0], q[:, 0]), x)), left)
+        right = np.where(meets, np.maximum(right, np.where(level, np.maximum(p[:, 0], q[:, 0]), x)), right)
+    first = np.clip(np.ceil(left - 0.5 - EDGE_PX), 0, width).astype(np.int64)
+    last = np.clip(np.floor(right - 0.5 + EDGE_PX), -1, width - 1).astype(np.int64)
+    keep = last >= first
+    owner, row, first, count = owner[keep], row[keep], first[keep], (last - first + 1)[keep]
+    w = 1 / t[:, :, 2] if perspective else t[:, :, 2]
+    e1, e2 = w[:, 1] - w[:, 0], w[:, 2] - w[:, 0]
+    safe = np.where(np.abs(det) > 1e-12, det, 1.0)
+    gx, gy = (e1 * d2[:, 1] - e2 * d1[:, 1]) / safe, (e2 * d1[:, 0] - e1 * d2[:, 0]) / safe
+    w_lo, w_hi = w.min(axis=1), w.max(axis=1)
+    ends = np.cumsum(count)
+    s = 0
+    while s < len(count):
+        e = max(s + 1, int(np.searchsorted(ends, (ends[s - 1] if s else 0) + CHUNK_PIXELS, side="right")))
+        run, col = _spread(first[s:e], count[s:e])
+        o, r = owner[s:e][run], row[s:e][run]
+        v = w[o, 0] + gx[o] * (col + 0.5 - t[o, 0, 0]) + gy[o] * (r + 0.5 - t[o, 0, 1])
+        v = np.clip(v, w_lo[o], w_hi[o])  # a sliver's plane is ill-defined: never beyond its corners
+        yield sel[o], r * width + col, 1 / v if perspective else v
+        s = e
 
 
 def _screen(scene: Scene, cam: Camera):
@@ -157,8 +185,7 @@ def render_ids(scene: Scene, cam: Camera, only_opaque: bool = True, keep: np.nda
     sel = np.nonzero(ok & allowed[scene.part])[0] if len(scene.part) else np.zeros(0, int)
     zbuf = np.full(height * width, np.inf, np.float32)
     chunks = []
-    for chunk in _lattice_points(tri, sel, width, height):
-        t_idx, pix, z, _ = chunk
+    for t_idx, pix, z in covered(tri, sel, width, height):
         z = z.astype(np.float32)
         np.minimum.at(zbuf, pix, z)
         chunks.append((t_idx.astype(np.int32), pix, z))

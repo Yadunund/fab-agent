@@ -14,13 +14,15 @@ from types import SimpleNamespace
 import numpy as np
 from scipy.spatial import cKDTree
 
-from fab_agent.simasset import posed, raster
+from fab_agent.simasset import dispute, posed, raster
 
 NEIGHBOUR_PERCENTILE = 95.0  # element edge and tube radius: within it 95 % of the scan's points have 8 neighbours; at most half a cell
 MIN_POINTS = 5  # scan points of each scan in a tube (8 or more on a surface, half of them at its border)
 FACING_COS = 0.5
 LAYER_EDGES = 2.0  # how far along the normal, in element edges (and at least 2 T), a scan's layer is looked for about another scan's
-LATERAL_EDGES = 2.0  # a surface continues this far (element edges) past its outermost element
+LATERAL_EDGES = 2.0  # the scans' surface continues this far (element edges) past its outermost element
+MODEL_LATERAL_EDGES = 1.0  # and the model's this far past its outermost sample (the samples are half an edge apart): a wall or a rim explains no more of a hole beside it
+SCAN_BIAS = 1.0  # the error both scans share (their spread does not show it), in T: 92 to 98 % of the scanned surface of known objects lies within it
 PATCH_CELLS = 1.0  # the smallest patch reported, in cells squared (cell = size / 40)
 SLACK_EDGES = 0.1  # a point this far (edges) behind the depth buffer is on the drawn surface; a layer farther behind is hidden
 STEP_EDGES = 0.5  # spacing of the model's points, in element edges
@@ -133,14 +135,14 @@ def scan_surface(scans, o, pixel_m):
                            single=int((~both).sum()))
 
 
-def surface_distance(p, q, n, edge):
+def surface_distance(p, q, n, edge, lateral_edges=LATERAL_EDGES):
     """Distance from every point of `p` to the surface sampled by the points `q` with normals `n`: the smallest distance to the
-    plane of a sample that lies within LATERAL_EDGES edges beside it, else the distance to the nearest sample."""
+    plane of a sample that lies within `lateral_edges` edges beside it, else the distance to the nearest sample."""
     d, j = cKDTree(q).query(p, k=min(16, len(q)))
     r = p[:, None] - q[j]
     h = abs(np.einsum("ijk,ijk->ij", r, n[j]))
     lateral = np.sqrt(np.maximum(d ** 2 - h ** 2, 0))
-    h = np.where(lateral <= LATERAL_EDGES * edge, h, np.inf)
+    h = np.where(lateral <= lateral_edges * edge, h, np.inf)
     return np.minimum(h.min(1), d[:, 0])
 
 
@@ -163,17 +165,18 @@ def model_samples(ps: raster.Scene, step, opaque=True):
 
 
 def visible_from(p, n, cam, z, slack):
-    """Whether each point is seen by `cam` against the depth buffer `z`, either side of the surface, and the cosine of the view. The
-    depth of the neighbouring pixels counts, so a point is not lost to the raster at an edge."""
+    """Whether each point is seen by `cam` against the depth buffer `z`, either side of the surface, and the cosine of the view. The point
+    is compared with the farthest of the four pixel centres around it: on a plane, however slanted, that is never nearer than the point."""
     import cv2
-    zz = cv2.dilate(np.where(np.isfinite(z), z, 1e3).astype(np.float32), np.ones((3, 3)))
+    zz = cv2.dilate(np.where(np.isfinite(z), z, 1e3).astype(np.float32), np.ones((2, 2)), anchor=(0, 0))
     u, v, d = cam.project(p)
     w, h = cam.size
     ok = (d > 0) & (u >= 0) & (v >= 0) & (u < w) & (v < h)
     ui, vi = np.clip(np.nan_to_num(u), 0, w - 1).astype(int), np.clip(np.nan_to_num(v), 0, h - 1).astype(int)
     r = cam.centre - p
     c = abs((r * n).sum(1)) / np.maximum(np.linalg.norm(r, axis=1), 1e-12)
-    return ok & (d <= zz[vi, ui] + slack), c, ui, vi, d
+    u0, v0 = np.clip(np.floor(np.nan_to_num(u) - 0.5), 0, w - 1).astype(int), np.clip(np.floor(np.nan_to_num(v) - 0.5), 0, h - 1).astype(int)
+    return ok & (d <= zz[v0, u0] + slack), c, ui, vi, d
 
 
 def _dir_view(i):
@@ -260,7 +263,7 @@ def _look(i):
     zb, _ = _nearest_element(cam, E)
     ok &= ((r * E.n).sum(1) > SIGHT_COS * np.linalg.norm(r, axis=1)) & (d <= zb[vi, ui] + E.edge)
     val = np.full(len(d), np.nan, np.float32)
-    val[ok] = cv2.remap(g.gray[i], (u[ok] - 0.5).astype(np.float32).reshape(1, -1), (v[ok] - 0.5).astype(np.float32).reshape(1, -1), cv2.INTER_LINEAR).ravel()
+    val[ok] = posed.sample(g.gray[i], u[ok], v[ok])
     front = ok & (z[vi, ui] < d - g.T - E.edge)
     behind = []
     for q in g.patches:
@@ -315,6 +318,22 @@ def patches(p, ids, area, radius, minimum):
     return sorted(out, key=lambda q: -area[q].sum())
 
 
+def settle(E, found, distance, T, ground, up, least, depth, cams, gray, bins, cell, workers):
+    """(patches that stand, pieces that do not) of the patches `found` of scan surface that the model lacks, after the pictures have been asked (`dispute`).
+    A piece falls when the pictures contradict the scans there. Where they cannot tell, its elements fall that lie
+    no farther from the model or the floor plane than the smallest offset a pass excludes, and the farther ones stand."""
+    stand, overruled = [], []
+    for patch in dispute.judge(found, E, depth, cams, gray, bins, up, ground, cell, workers):
+        for q, said in patch:
+            off = np.minimum(distance[q], abs(E.p[q] @ up - ground))
+            falls = np.full(len(q), bool(said["contradicted"])) | (bool(said["untold"]) & (off <= (1 + SCAN_BIAS) * T))
+            if falls.any():
+                overruled.append((q[falls], {**said, "distance_mm": float(np.median(off[falls])) * 1e3}))
+            if not falls.all():
+                stand.append(q[~falls])
+    return patches(E.p, np.sort(np.concatenate(stand)) if stand else [], E.area, REGION * E.edge, least), overruled
+
+
 def compare(ps, scans, o, cams, gray, clear_mm, pixel_m, size_m, workers):
     """Both directions of the comparison. `cams` are the cameras (scan frame) and `gray` the grey values of the usable pictures that made the scans."""
     E = scan_surface(scans, o, pixel_m)
@@ -324,8 +343,9 @@ def compare(ps, scans, o, cams, gray, clear_mm, pixel_m, size_m, workers):
     cell = posed.CELL_REL * size_m
     least = PATCH_CELLS * cell ** 2
     out = SimpleNamespace(E=E, floor=floor, T=T, least=least, cell=cell)
-    # what a pass proves: an offset beyond T by half of T (one and a half spreads) over a patch whose inside, one tube radius from its border, is a cell wide
-    out.smallest = {"offset_mm": 1.5 * T * 1e3, "patch_mm": (cell + 2 * E.edge) * 1e3, "above_floor_mm": o.margin_m * 1e3}
+    # what a pass proves away from inside corners (the scans round those): T plus the error the scans share, over a patch whose inside, one edge from its border, is a cell wide
+    out.smallest = {"offset_mm": (1 + SCAN_BIAS) * T * 1e3, "offset_plain_mm": (1 + 2 * SCAN_BIAS) * T * 1e3, "patch_mm": (cell + 2 * E.edge) * 1e3,
+                    "above_floor_mm": o.margin_m * 1e3}
     if o.problems:
         floor.update(usable=False, reason="; ".join(o.problems))
     elif o.margin_m > MARGIN_MAX_CELLS * cell:
@@ -339,22 +359,31 @@ def compare(ps, scans, o, cams, gray, clear_mm, pixel_m, size_m, workers):
     p, n, part = model_samples(ps, step)
     ob = np.nonzero(E.object)[0]
     out.missing_mm = np.zeros(len(E.p))
-    out.missing_mm[ob] = surface_distance(E.p[ob], p, n, E.edge) * 1e3
+    out.missing_mm[ob] = surface_distance(E.p[ob], p, n, E.edge, MODEL_LATERAL_EDGES) * 1e3
     lost = out.missing_mm > T * 1e3
     cp, cn, cpart = model_samples(ps, step, False)
     out.on_clear = np.zeros(len(E.p), bool)
     if len(cp):
         out.on_clear[ob] = surface_distance(E.p[ob], cp, cn, E.edge) <= T
-    out.missing_elements = np.nonzero(lost & ~out.on_clear)[0]
-    out.missing = patches(E.p, out.missing_elements, E.area, REGION * E.edge, least)
-    out.missing_part = np.full(len(E.p), -1)
-    out.missing_part[ob] = part[cKDTree(p).query(E.p[ob])[1]]
+    found = patches(E.p, np.nonzero(lost & ~out.on_clear)[0], E.area, REGION * E.edge, least)
+    depth = [z for z, _ in posed.render_all(ps, cams, workers)]
+    axes = posed.floor_axes(up)
+    around = [posed.bin_of(c.centre, E.p[ob].mean(0), axes) for c in cams]
+    ask = lambda found, distance: settle(E, found, distance, T, ground, up, least, depth, cams, gray, around, cell, workers)
+    out.missing, out.overruled = ask(found, out.missing_mm * 1e-3)
+    lost_too = lost & ~out.on_clear
+    lost_too[[i for q, _ in out.overruled for i in q]] = False
+    out.missing_elements = np.nonzero(lost_too)[0]
+    out.missing_part = part[cKDTree(p).query(E.p)[1]]
     # surface both scans show beside the object that is not joined to it
     beside = ~E.object & (E.height > o.margin_m)
+    beside_m = np.zeros(len(E.p))
     if beside.any():
         beside &= cKDTree(E.p[ob]).query(E.p)[0] < 2 * cell
-        beside &= surface_distance(E.p, p, n, E.edge) > T
-    out.beside = patches(E.p, np.nonzero(beside)[0], E.area, REGION * E.edge, least)
+        beside_m = surface_distance(E.p, p, n, E.edge, MODEL_LATERAL_EDGES)
+        beside &= beside_m > T
+    out.beside, more = ask(patches(E.p, np.nonzero(beside)[0], E.area, REGION * E.edge, least), beside_m)
+    out.overruled += more
     # from the model to the scans
     slack = SLACK_EDGES * E.edge
     seen_out = outside(ps, p, n, up, size_m, slack, workers)
@@ -364,14 +393,13 @@ def compare(ps, scans, o, cams, gray, clear_mm, pixel_m, size_m, workers):
     above_margin = h > o.margin_m
     out.model_mm = surface_distance(p, E.p, E.n, E.edge) * 1e3
     good = out.model_mm <= T * 1e3
-    rend = posed.render_all(ps, cams, workers)
-    ctr, ax = p.mean(0), posed.floor_axes(up)
-    bins = [posed.bin_of(c.centre, ctr, ax) for c in cams]
-    seen, known, through = sight(cams, [z for z, _ in rend], bins, p, n, E, T, slack, workers)
+    ctr = p.mean(0)
+    bins = [posed.bin_of(c.centre, ctr, axes) for c in cams]
+    seen, known, through = sight(cams, depth, bins, p, n, E, T, slack, workers)
     area = np.full(len(p), step ** 2)
     contra = ~good & (known >= posed.MIN_BINS) & (through >= posed.VOTE_SHARE * known)
     found = patches(p, np.nonzero(contra)[0], area, REGION * E.edge, least)
-    told = seen_through(cams, gray, [z for z, _ in rend], bins, p, n, found, E, T, slack, workers)
+    told = seen_through(cams, gray, depth, bins, p, n, found, E, T, slack, workers)
     out.extra = [q for q, t in zip(found, told) if t]
     # unproven surface with scan surface right under it: where a small wrong addition shows by place; a hint, never a failure
     hint = ~good & above_margin

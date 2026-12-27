@@ -13,7 +13,7 @@ One folder per asset, for example `out/sim-assets/NAME/` (keep it out of git: ph
 | `asset.json` | you | the facts, each with a source or `"assumed"` |
 | `asset.py` | you | runs inside Blender; defines `build(asset)` |
 | `photos/` | you | reference photos; one is held out |
-| `views/views.json`, `views/*` | you | posed pictures of the real object, and optionally two scans of it (see Views) |
+| `views/views.json`, `views/*` | `fab simasset scan` or you | posed pictures of the real object, and optionally two scans of it (see Views) |
 | `build/meshes/<object>.obj` | build | triangulated meshes with normals and UVs (visual) and convex hulls (collision) |
 | `build/textures/<object>_{basecolor,normal,orm}.png` | build | 8-bit RGB PNGs; `normal` is the standard tangent-space map (used by the GLB) |
 | `build/textures/<object>_normal_object.npy` | build | the baked object-space normals, int16 (32767 = 1), in the frame of the OBJ files |
@@ -263,7 +263,7 @@ the picture checks and `held_out_photo` are `not_run: no posed views`.
   image twice (under two ids or two names) is refused. Pictures in neither scan are the held-out photos. The object is the
   connected cluster of points above the floor nearest the point the cameras look at (the first look starts 2 % of the cameras' distance
   above the plane, so that a rough floor does not take the lowest part of the object out); the floor margin is the larger of five scan
-  noises and three times the 90th percentile of the floor heights around the object. A missing floor, scan, normals or object is
+  noises and three times the 90th percentile of the floor heights around the object. Floor bumps just above the margin that would chain into the object are left out; a low part that hovers over visible floor (a rim, a cable, a foot) stays, because its points have a gap below them in their column and neighbours at their own height. A missing floor, scan, normals or object is
   `not_run` with the reason; so is no floor point round the object, or a floor margin of more than two cells (the surfaces cannot be
   compared down to the floor then).
 - A see-through part is one whose `rgba` alpha (geom, else material) is below 0.5. It cannot be judged: it does not occlude, and the
@@ -284,8 +284,13 @@ the picture checks and `held_out_photo` are `not_run: no posed views`.
 - The asset is read from `build/asset.xml`: geoms in groups 0 to 2, meshes with their `scale`, box, sphere, ellipsoid, cylinder and
   capsule geoms, body and geom `pos` and `quat`, and geom and mesh defaults. Plane, hfield and sdf geoms, `fromto`, `euler`, `axisangle`,
   `xyaxes`, `zaxis`, mesh `refpos`/`refquat`, defaults that set a mesh's `scale`, `refpos` or `refquat`, and the elements `frame`, `include`,
-  `replicate`, `attach`, `composite`, `flexcomp` and `model` are refused with the element named. Each triangle carries the colour of the material's texture at its
-  texture coordinates times the `rgba`; that is the asset's colour in every comparison. A texture file that is missing or cannot be
+  `replicate`, `attach`, `composite`, `flexcomp` and `model` are refused with the element named. Each triangle carries one colour: the mean of the
+  material's texture over the triangle, times the `rgba`; that is the asset's colour in every comparison. A textured triangle whose longest edge is over
+  a quarter of a cell (the diagonal of the model's bounding box over 160) is first cut into equal pieces by a uniform barycentric split, which leaves the geometry
+  as it is, so that large triangles show the detail of their texture. A piece takes the
+  mean of the texture over its own area (never a single texel, which aliases) and counts only the texels that the mesh's texture
+  coordinates cover, so the empty space between islands does not bleed in. A triangle that lies in another repeat of the texture is read in
+  the first. The cut is capped at two million pieces in all, above which the pieces grow. A texture file that is missing or cannot be
   decoded is an error, not a grey surface.
 
 - `views.json` is refused, naming the field, for a number that is NaN or infinite, a scan array that is not (n, 3), has NaN or infinite rows
@@ -312,11 +317,18 @@ faces the wrong way does not match; the best 5 % of the starts are refined, and 
 position and normal and then by position alone. The pose with the smallest normal-aware residual wins. The best pose is then turned about the middle of the asset by the 23 turns that map a box
 onto itself and by 11 yaws about the vertical, and the best distinct pose of those is refined as well, so that a tie is found wherever the
 floor or the starts were. A second distinct pose with a residual within 1.1 times the best makes the pose ambiguous, which is `not_run`.
-A nearly symmetric object can become a tie through a small defect; that ends `not_run` too, and the reason says that the object is nearly symmetric. Its quality is judged: an ambiguous pose, not converged or too few matched points is `not_run`, a trimmed
+A nearly symmetric object (a round one with a small rib) can become a tie when the model is wrong elsewhere; that ends `not_run` too, and the reason gives the turns that fit as well: such a model is not passed, but the report does not say where it is wrong. Its quality is judged: an ambiguous pose, not converged or too few matched points is `not_run`, a trimmed
 residual above `CEILING_REL` (1 %) of the object's size fails `view_alignment`, and in both cases the other checks are `not_run`. The surface is cut into cells: a grid in the scan frame with an edge of
 1/40 of the object's size. Each picture is compared with a flat-lit coloured render of the asset (the part colours without shading,
-the background from the picture's own surroundings) by normalised cross-correlation of a window of 2.6 cells searched over 1.4
-cells. Only the directions in which the picture's structure tensor is informative are used, and the unit of evidence is a 15 degree
+the floor behind it) by normalised cross-correlation of a window of 2.6 cells searched over 1.4
+cells. The floor is the plane the scan found round the object; its picture is rebuilt from all pictures, whenever the model has moved by more than half the silhouette's margin since it was built (the left-out silhouettes move with the pose), in texels about as large as the
+finest picture's pixel on it. A picture gives a texel when neither the model's silhouette (grown by a tenth of a cell and 1.5 pixels) nor the scan's points of the real object (so that a part the model lacks is not taken for floor) hide it, it is not in an ignored
+region and the pixel does not smear over more than 3 texels (oblique views); each picture's exposure is mapped to the median's by a robust gain and offset. The floor drawn behind the
+model in a picture is the median of the other pictures (leave one out, so a picture is never compared with a background made from itself, and a real part
+the model lacks is outvoted by the viewing directions that do not see it through that texel). A texel is drawn only when at least 5 other pictures give it and
+their inter-quartile spread is at most a quarter of the floor's contrast, and never under 3 times the typical spread; elsewhere (a pixel
+whose ray misses the rebuilt area, a texel seen by too few pictures or that they disagree on) the render's background is the picture's own surroundings, as taken
+from the nearest pixel at least 1.3 cells from the silhouette. A strip of floor that the object hides in every picture (beside its foot) is a gap: its pixels take no part in the match. Nor do the guessed pixels of a window where the picture beside the object is not plain (contrast over 0.02 within the search, more than 0.35 cells from the silhouette): against a plain wall the outline tells the position, but an edge or a pattern behind the object that the guess does not know would be taken for the outline. These pixels are taken with a margin of 2 pixels. A picture whose window is more than 40 % such pixels says nothing about the cell, nor does one in which the known rest is plain (contrast under 0.02). A step of light between faces takes no part either (`posed.light_map`). The `missing` check regresses the picture on the model's own colours and normals inside the silhouette and needs no background. The analysis result records `floor_picture`: whether the floor was rebuilt, its texel size, and the texels given by enough pictures and those they agree on. A match counts when the model's own pattern in the window (without the light's terms and the pixels that take no part) has a contrast of at least 0.03 and the correlation is over 0.8. Only the directions in which the picture's structure tensor is informative are used, and the unit of evidence is a 15 degree
 bin of viewing direction, never a single picture. All numbers below come from the data at hand; nothing is a constant of one object.
 
 **Error floor.** For position and for the surfaces, `T = hypot(3 s, p, f)`: three times a spread `s`, the size `p` of a pixel on the object,
@@ -330,6 +342,8 @@ makes the checks that use it `not_run` ("the pictures cannot prove errors smalle
 part of `view_alignment` and `held_out_photo` (position), and `view_depth`, `view_coverage` and `view_clear` (surfaces). A declared clear
 thickness widens `T`, which cannot buy a pass because a clear part never passes by itself. A worse set of pictures or scans can therefore not loosen a
 limit: it only gets the check not run.
+A very wrong model raises its own `T`, because the two picture sets disagree where it is wrong. Near the ceiling `view_position` and `view_alignment` can then turn from `fail` to
+`not_run` on a small change such as joining two parts; neither is a pass, and the other checks do not depend on this `T`.
 
 **`view_alignment`.** The pose and the scale are refined from the pictures (robust, seven parameters). It fails when the fitted
 scale differs from 1 by more than the declared `relative_uncertainty` plus three standard errors of the fitted scale (a jackknife over
@@ -349,10 +363,11 @@ whose normals are within 60 degrees of the seed's, gives an element where the tw
 `edge^2 / (|nx| + |ny| + |nz|)`. An element is on the object when it lies within 1.5 edges of the object's points and above the floor margin.
 The model's opaque surface is sampled evenly by area (no random number, a sample per half edge squared) and the samples that are seen from at least one of 64 directions
 over the upper half space (a 640 pixel depth buffer each, either side of a triangle) and above the floor margin are the outside surface. The distance of a
-point to a surface is the distance to the plane of the nearest of 16 samples within two edges beside it, else to the nearest sample.
+point to a surface is the distance to the plane of the nearest of 16 samples within two edges beside it (one edge where it is the model's), else to the nearest sample.
 
-- *missing*: elements on the object farther than `T` from every opaque sample of the model and not on a clear part. A patch (elements linked
-  within 2.2 edges, from one cell squared) fails `view_depth` with its place, area, distance, nearest part and bounding box.
+- *missing*: elements on the object farther than `T` from every opaque sample of the model (whose surface reaches one edge past a sample here, so that the
+  surface beside a hole does not explain the hole) and not on a clear part. A patch (elements linked
+  within 2.2 edges, from one cell squared) that the pictures do not overrule (below) fails `view_depth` with its place, area, distance, nearest part and bounding box.
 - *extra*: outside samples farther than `T` from every element, linked in patches, that the pictures look through. Sight lines cross the patch
   (in three quarters of at least 4 viewing bins the first scan surface on the line faces the camera and lies behind the patch by more than
   `(T + edge) / cos`), and the pictures show over the patch the grey pattern that the scan surface behind it has in the pictures the patch does not
@@ -364,9 +379,20 @@ point to a surface is the distance to the plane of the nearest of 16 samples wit
   since a real object has overhangs over scanned surface too.
 - *beside*: scan surface above the margin within two cells of the object that is not joined to it and not on the model; it blocks the pass.
 
-`view_depth` fails for any missing or extra patch and otherwise passes. What a pass proves is in the report as `smallest_provable_defect`: an offset of
-1.5 `T`, over a patch one cell and two edges wide each way, above the floor margin (printed, with the accepted uniform size error in millimetres
-over the object's size, `size_error_mm`, in the report and in the result line). A defect between `T` and 1.5 `T`, or on a narrower patch, may or may not show. A uniform size
+**Where the scans are wrong together.** Dense stereo compares windows of pixels, so it has errors that two scans made from different pictures share and their spread `T`
+does not show: it rounds an inside corner, it lets a plain spot (a grey tile, a shadow) swell by a millimetre or more, and it hangs a curtain under an overhang.
+So the pictures are asked about every missing or beside patch, in pieces of 1.5 cells radius (`dispute`). There are two claims: the scans' surface over the piece, and the model
+with the floor plane. Each says where a pixel of one picture is found in another. For every two pictures 8 to 40 degrees apart that show the piece, the residual of one picture on the
+other (best gain and offset, over the piece and one cell round it, without the pixels at a jump of the model's depth, where a small error of the pose swaps two surfaces) is taken
+under both claims. The logarithm of the ratio of the residuals, its median per 15 degree bin, is the bin's vote: it counts from 0.02 and weighs at most 0.3. The piece is
+*contradicted* when at least 4 bins vote and three quarters of the weight is for the model, *untold* when fewer than 4 bins vote (nothing there to see), and else it stands. A contradicted
+piece is dropped; of an untold one, so are the elements no farther from the model or the floor than `offset_mm` below. What stands is linked into patches again. Dropped pieces are in the report under
+`overruled`, with place, distance, votes and reason, and the result line states their area. A wrong model gains nothing from this: where the scans are right, the pictures agree with them.
+
+`view_depth` fails for any missing or extra patch and otherwise passes. What a pass proves is in the report as `smallest_provable_defect`: an offset (`offset_mm`) of
+2 `T`, which is `T` and as much again for the error that the scans share, over a patch one cell and two edges wide each way, above the floor margin (printed, with the accepted uniform size error in millimetres
+over the object's size, `size_error_mm`, in the report and in the result line); on a plain spot, where the pictures cannot tell two surfaces apart, it is 3 `T` (`offset_plain_mm`).
+A smaller defect, or one on a narrower patch, may or may not show; nor may a larger one (seen up to 3 `T`) whose patch reaches into an inside corner, where the scans are rounded by 1 to 2 `T` and few elements lie on the true faces. A uniform size
 error passes up to the declared uncertainty plus three standard errors of the fitted scale (the limit of `view_alignment`; an error of 4.5 % with
 5 % declared passes): the builder writes the declared number.
 
@@ -374,9 +400,14 @@ error passes up to the declared uncertainty plus three standard errors of the fi
 (Student-t) covariance, needs at least 3 direction bins that inform the direction and a consistency of 0.6. A cell fails when the
 displacement exceeds `T` and its uncertainty.
 
-**`view_extra`.** Structure the model has and the pictures do not: a cell where the model's contrast is at least 0.08 and its best
+**`view_extra`.** Structure the model has and the pictures do not: a cell where the model's contrast is at least 0.03 and its best
 correlation near its place is under 0.5 in at least three quarters of at least four bins (a painted stripe, a plate across an
-opening). It also fails for a see-through part that `see_through` does not declare. Its share is the part of the cells the pictures saw that
+opening). The render has no shading and knows the background only where the floor was rebuilt, so before a picture counts against a cell the two windows are
+compared once more (`posed.under_light`) without the guessed background and freed of a brightness for the object and for every direction its surface faces: a step of light between
+two faces of one colour does not count as structure, while a pattern or an outline that the picture lacks still does.
+A pattern fainter than that is not judged. The report gives the share of the surface that carries one (contrast 0.02 to 0.03) and its parts as `faint_pattern`, and the
+result line states it from 1 % of the surface up. The absolute colour of a plain part is not judged by any check. In a regular print (stripes, a grid) with a period under 1.4 cells the position check can take one period for the next: a print shifted by a whole period may pass, and a right one may fail.
+It also fails for a see-through part that `see_through` does not declare. Its share is the part of the cells the pictures saw that
 it judged.
 
 **`view_missing`.** Structure the pictures have that the model's colour and normals cannot explain: the picture's patch is regressed
@@ -429,21 +460,90 @@ list of the model's outside samples (place, normal, part, distance to the scans'
 `check` and `views` print the files they wrote.
 
 **Lengths.** Every length is a multiple of the cell edge (1/40 of the object's size) or of the size `p` of a pixel on the object; none is
-fixed in millimetres. The cell: the registration window (2.6), the search (1.4), the cluster radius (1.57), the background taken from the picture at least 1.3 cells from the silhouette, and the depths along the normal at which
+fixed in millimetres. The cell: the registration window (2.6), the search (1.4), the cluster radius (1.57), the background taken from the picture at least 1.3 cells from the silhouette, the margin by which the silhouette hides the floor (0.1, and 1.5 pixels for the blur of the outline), the rebuilt floor's reach beyond the model (4 cells and half the object's size), and the depths along the normal at which
 the pictures' agreement is tried (up to 1.215 cells each way). The pixel: the agreement depth step (1.355), the directions that count
 for the repeatability (determined to within 2), the floor of the held-out photo's spread (0.4) and the observations that count (standard
 deviation under 1.8).
 
-**Cost.** The work is spread over up to 8 processes and is deterministic: the numbers do not depend on the number of processes.
+**Cost.** The checks work on the pictures at up to 1280 pixels a side, the size the scan step writes, because what they can prove goes with the size of a pixel.
+Seventy pictures take about 6 minutes on 4 processes and 5 GB of memory. The work is spread over up to 8 processes and is deterministic: the numbers do not depend on the number of processes.
 
 The comparison does not find: a defect under the stated size (`smallest_provable_defect`); anything under the floor margin; a part that
-neither scan shows and that touches the model on less than one patch (a wire); an error common to both scans; a size error up to `size_error_mm`;
+neither scan shows and that touches the model on less than one patch (a wire); a model that repeats an error common to both scans (an inside corner rounded as they round it); a size error up to `size_error_mm`;
 colours beyond what the picture checks judge (position, extra, missing, and the declared `ignore` regions and `exceptions`).
 The scans, the pictures and the cameras are taken as true: whoever can write them can make any model pass, so they must come from the person or
 from the reconstruction pipeline, never from the builder of the asset.
 
 Plain, glossy surfaces give no scan points: such an object ends incomplete with those patches listed (unproven, no scan surface). That is the
 intended answer. Texture on the surface (matt spray, projected or stuck-on marks) closes it.
+
+## Scanning a capture
+
+`fab simasset scan CAPTURE_DIR ASSET_DIR` turns a person's video, photos and one known length into everything `check` reads from
+`ASSET_DIR/views/`: `views.json`, `images/`, `scan_a.npz`, `scan_b.npz` and `scan-report.json`. Nothing in it is chosen by a model or by hand
+(no frame, object position, floor, start pose or tuned number), so the same capture gives the same views whoever runs it on the same graphics card: every step but the dense stereo runs on the CPU with fixed seeds and repeats to the bit, and the GPU stereo may differ in the last digits between graphics cards. It runs in the
+`scan` pixi environment (COLMAP with CUDA, opencv, scipy; `pixi install -e scan`) and needs ffmpeg on `PATH` and an NVIDIA GPU; without one
+of them it says so before doing any work, and it checks in seconds that the COLMAP in use is a CUDA build and that the disk has 6 GB free (a scan wrote about 3 GB). It refuses to overwrite an existing `views/` without `--force`. `--work DIR` names a work folder that does not exist yet or is empty; the scan never deletes what it did not make, and refuses a work folder that is, holds or lies inside the capture folder, or lies inside the asset's `views/` or the scan's own work folders.
+
+`CAPTURE_DIR/capture.json` (unknown fields are refused, every message names its field):
+
+```json
+{"videos": ["orbit.mp4"], "photos": ["front.jpg", "tape.jpg"],
+ "scale": {"type": "markers", "bar_mm": 238.6}}
+```
+
+- `scale.type: "markers"`: the printed sheet (`fab simasset sheet -o sheet.pdf --paper a4|letter`) lies flat beside or under the object.
+  Print it at 100 % and measure its control bar (the line up the left edge, nominal 240 mm, end tick to end tick; printers rescale) with a ruler; `bar_mm` is that length; one more than 20 % from the nominal is refused as mistyped. Nobody reads pixels. The scan fits both paper layouts (A4 and letter) to the triangulated markers and uses the one with the smaller residual; it refuses, saying the sheet was bent, moved or is another print, when even that residual is more than the larger of 0.5 mm and five times the corner noise. The paper and the residual are in the report. A length (`mm` of a mark or the height) is between 1 mm and 5000 mm, and every number must be finite: a unit slip is refused naming the field.
+- `scale.type: "height"`: `{"type": "height", "mm": 142, "reading_mm": 1}`: the height of the object's highest point above the floor, measured with a
+  ruler stood on the floor and a book laid flat on top (read the ruler at the book's underside). The scale is that length over the height of the top in the scan above the scan's own
+  floor plane. The top is the highest surface, not the highest point: a point counts when each of the two scans holds at least 6 of its own points within two point spacings of it (so a stray point or a floating speck is not
+  surface), its local height is the median height of the points of both scans within that radius, and the top is the highest local height. The median takes out the noise a maximum would add; a crest or a knob narrower than
+  about four spacings reads lower, by up to about a spacing, and a floating cluster of six points in both scans counts as surface. When no surface supports the top, or no object stands above the floor, the scan fails and says so.
+  A top that is plain or glossy has no scan points: the highest surface that is scanned counts, and the scale comes out too large by the height of what is missing. `reading_mm` (default 1) is how far the person's reading may be off,
+  as one standard deviation: the ruler is read at the floor and at the book, half a millimetre each, and a book on a domed or knobbed top is not quite level. It dominates for small objects: 1 mm on a 56 mm object is 1.8 % (3.6 % at the stated
+  confidence), and on an object under about 40 mm the interval passes the 5 % limit, so use the printed sheet.
+- `scale` may be a list of these sources (each type at most once): `[{"type": "markers", "bar_mm": 238.6}, {"type": "height", "mm": 142}]`. The scan then compares them: if two disagree by more than their uncertainties
+  allow (their relative uncertainties added in quadrature), it fails and names both values and the lengths that gave them, which catches a mistyped number. Sources that agree are combined by inverse variance, and the result is never stated
+  tighter than half the smallest uncertainty among them, because they share one reconstruction.
+- The scale's `relative_uncertainty` is computed, never typed: two standard deviations of the combined terms (markers: the corner noise
+  propagated through the similarity fit (checked against a bootstrap over markers), a floor of 0.1 % for errors that scatter does not show, the reading of the bar, 0.5 mm over 240 mm; marks: pixel reading, surface patch, the difference between
+  the two scans, the reading of the length; height: the reading, half the difference between the tops of the two scans, the floor's noise, half the point spacing at the top and the noise of the top patch). It is in `scan-report.json` with the terms.
+  The height needs the object in metres to be found (`scan.extract` has limits in metres), so the scan starts from a first guess of the scale and repeats the object search and the top at the new scale until the scale changes by less than 0.2 %.
+
+Steps, all with fixed seeds and limits: ffmpeg frames (the camera's path, measured by the change between neighbouring frames, is cut into 100 equal stretches and the sharpest frame of each is kept, so a pause adds no pictures; near-duplicates dropped),
+photos with their EXIF turn, all at most 2000 px; COLMAP SIFT, exhaustive matching and incremental mapping on one thread (the same pictures give the same reconstruction; more threads do not) with one lens model per video and one
+per photo camera, the largest model kept; the registered pictures are split into two scans by rule (a few evenly spaced in azimuth are held out;
+the rest are cut into three rings by height and dealt alternately to scan A and scan B in azimuth order, so both scans see all round the object at every height);
+each scan gets undistorted pictures of at most 1280 px, CUDA patch-match stereo and fusion with normals (on cameras whose principal point is moved to the stereo's pixel centres, half a pixel from COLMAP's cameras); the floor is the largest plane facing up
+(seeded RANSAC, then least squares, normal towards the cameras). With the printed sheet the floor is the scan's plane at the sheet, which must agree with the sheet's plane within 3 degrees and twice the plane tolerance, else the scan fails; without it, it is the nearest plane below the point the cameras look at among the planes that carry a strong share of the support there (a table under the object, not the room's floor), and a weaker plane nearer the object makes it unclear what the object stands on and fails the scan. The object is found by `scan.extract`, as `check` finds it. After the scale, the median distance of the cameras from the object must be between 3 cm and 15 m (a hand-held camera), else the scan names the likely unit slip.
+`views.json` has no `asset_pose`: `check` finds the pose itself. The pictures in the file are the undistorted ones, so it has no `radial`.
+
+Result: exit 0 only when `check` can use `views/`; 1 when the capture cannot give usable views (nothing is written to `views/`; the reasons, in plain words
+with what to film again, are printed and written to `ASSET_DIR/scan-report.json`); 2 when it refused to start; 3 when it stopped on an unexpected error of the program (the report says so and holds the details). The printed summary gives the object's size and the cameras' distance, and warns when more than 1 % of the object's points were left out as floor texture (the count, the share and their height range are in the report). `scan-report.json` holds the
+pictures used and refused with the reason, the reprojection error, the scale and its terms, the floor, the two scans' difference on the object (median and 95 %, mm),
+the directions round the object with no picture within 30 degrees (azimuth from the first picture, elevation), the share of the object's convex outline in the pictures that has no scan point near it
+(little texture, or a hollow; the mean over up to 24 pictures and the worst picture) and the ids of the held-out pictures. To use a held-out picture, copy `views/images/ID.jpg` into the asset folder and list it
+in `asset.json` as the held-out photo: `check` identifies it by the content of the file. Reasons for exit 1 include too few registered pictures, a scale uncertain
+to over 5 % (over which every picture check is not run), no floor or no object in the scan, scans that share no surface, and more than 50 % of the outline without depth (a warning from 15 %).
+
+## Filming an object
+
+- **One known length, in this order of preference**: (1) the printed sheet (`fab simasset sheet`) laid flat on the floor under or beside the object, with its control bar
+  measured; it needs no reading of pixels and gives the floor the texture the reconstruction needs. (2) The object's height: a ruler on the floor and a book laid flat on the highest point,
+  read to the millimetre; it needs no printer, but the top must be textured so that the scan shows it. (3) Tape marks of a known length on the object's surface, photographed from the front. Give two sources when you can: a
+  mistyped number then fails the scan instead of scaling the object wrongly. Do not move the sheet or the object while filming.
+- **Light**: even, soft and constant (daylight in the shade, or lamps all round); no flash, no moving shadows, no glare on shiny parts.
+- **Camera**: lock focus and exposure (tap and hold on a phone), keep one zoom, film in sharp, high resolution (1080p or better), steady.
+- **Loops**: three slow loops round the object at low, medium and high camera height, the object about as large in the picture as it
+  can be while staying whole. A loop takes 30 to 60 seconds; every part must be seen in consecutive frames from slightly different positions (overlap).
+  Add photos of every side you can, and of any tape marks.
+- **Texture**: plain or shiny surfaces (white plastic, gloss paint, glass) give no depth. Put patterned tape or removable matt spray with speckles on them, or
+  film a spare coated copy; the report says how much of the outline has no depth. A tape mark is placed on the scan, so
+  both of its ends must lie on a textured surface that the scan shows (within a few pixels of each end in the photo); a tape stretched across an opening has no surface under it and does not work.
+- **Underside and hidden sides**: the scan shows what the cameras see. Turn the object (and film again with a new sheet position) for an underside you want
+  proven; sides never filmed stay unproven.
+- **Do not**: move the object, change the zoom, touch the object, let people or pets walk through the picture, or use video from a stabilising
+  camera mode that crops differently over time.
 
 ## Lighting
 

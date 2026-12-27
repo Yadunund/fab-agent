@@ -78,8 +78,22 @@ report its numbers as they are.
 
 ## 5. Posed views
 
-When photos or video frames of the object have camera poses, put them in `views/views.json` with the floor plane and two dense scans
-(points and normals) made from disjoint sets of the pictures (format in the docs, Views). The poses, the floor plane and the scans come
+Ask the person for a capture (see the docs, Filming an object): a video and photos of the object, and one known length. In this order of preference:
+the printed marker sheet (`pixi run fab simasset sheet -o sheet.pdf`) with its control bar measured in mm; the object's height above the floor
+(ruler on the floor, a book laid flat on the highest point; `{"type": "height", "mm": ...}`); tape marks of a known length on the surface
+(a tape stretched across an opening does not work: there is no surface under it). Give two sources when possible, as a list in `scale`: a mistyped number then
+fails the scan, naming both values. Write `capture.json` beside the pictures and run
+
+```bash
+pixi run fab simasset scan CAPTURE_DIR out/sim-assets/NAME
+```
+
+It makes `views/` (cameras, floor, two scans from disjoint pictures, scale and its computed uncertainty) by fixed rules: never pose pictures, place
+the object or choose a frame by hand, and do not edit anything in `views/`. When it exits nonzero, relay its plain-words reasons and what to film again;
+do not work round them. Its `scan-report.json` lists the directions with no picture, the share of the outline without depth and the held-out
+picture ids (copy `views/images/ID.jpg` to the asset folder as the held-out photo). When posed views of another origin are given, put them in
+`views/views.json` with the floor plane and two dense scans (points and normals) made from disjoint sets of the pictures (format in the docs, Views).
+The poses, the floor plane and the scans come
 from one reconstruction of the pictures, the scale from a length measured on the real object, and none of it from the asset. The
 held-out photo has its pose from the same reconstruction and is in neither scan's `views`. `check` then places the asset in the scan
 frame and compares it with the pictures and scans by geometry (`view_alignment`, `view_depth`, `view_position`, `view_extra`,

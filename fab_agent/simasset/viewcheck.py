@@ -458,7 +458,7 @@ def _analyse(folder: Path, st: Study | None, sheets: bool, workers: int | None) 
         result["evidence"] = {"reasons": [result["alignment"]["reason"]], "usable_views": 0}
         return _not_measured(result, result["alignment"]["reason"], internal, timing)
     o = vs.scan
-    result["scan"] = {"object_points": int(len(o.points)), "sigma_m": o.sigma_m, "floor_margin_m": o.margin_m, "spacing_m": o.spacing_m,
+    result["scan"] = {"object_points": int(len(o.points)), "sigma_m": o.sigma_m, "floor_margin_m": o.margin_m, "floor_points_left_out": o.floor_fringe, "spacing_m": o.spacing_m,
                       "size_m": o.size_m, "scans": len(vs.scans), "notes": o.problems}
     ali = align_asset(st)
     lap("alignment_start")
@@ -487,8 +487,10 @@ def _analyse(folder: Path, st: Study | None, sheets: bool, workers: int | None) 
                                           "is used for the refraction")
     result["clear_thickness_mm"] = clear
     scans = [(s.points * vs.m_per_unit, s.normals) for s in vs.scans]
-    m = posed.measure(st.scene, start, pics, vs.up, o.size_m, clear, workers)
+    m = posed.measure(st.scene, start, pics, vs.up, o.size_m, clear, workers, floor=(o.up, float(o.up @ o.centre)),
+                     object_points=o.points, object_spacing_m=o.spacing_m)
     lap("measure")
+    result["floor_picture"] = {"used": bool(m.floor_picture), **m.floor_picture}
     n = len(m.p)
     exc, inside = _exceptions(st, m)
     failed = dict(m.failed)
@@ -531,6 +533,8 @@ def _analyse(folder: Path, st: Study | None, sheets: bool, workers: int | None) 
     result["cells"] = {"count": n, "edge_m": cell, "area_m2": n * area, "judged": {ch: float(judged[ch].mean()) for ch in judged},
                        "min_check_share": MIN_CHECK_SHARE, "failing": {ch: int(failed[ch].sum()) for ch in failed},
                        "pictures_fitted": m.fit_count, "window_mm": posed.WINDOW_CELLS * cell * 1e3}
+    result["faint_pattern"] = {"contrast": [posed.PATTERN_MIN, posed.MODEL_CONTRAST], "share": float(m.value["faint"].mean()),
+                               "parts": sorted({st.scene.names[int(k)] for k in m.part[m.value["faint"]]})}
     result["clusters"] = {ch: _jsonable_clusters(c) for ch, c in clusters.items()}
     result["cluster_counts"] = {ch: len(c) for ch, c in clusters.items()}
     share = float(inside.mean())
@@ -557,13 +561,14 @@ MIN_NORMAL_MEAN = 0.3  # a patch whose unit normals average to less than this fa
 
 
 def photograph_from(normals: np.ndarray, centre: np.ndarray, up: np.ndarray) -> dict | None:
-    """The azimuth and elevation (degrees, scan frame) to photograph a patch from, along the mean of its normals; None when they cancel."""
+    """The azimuth and elevation (degrees, scan frame) to photograph a patch from, along the mean of its normals; None when they cancel.
+    A patch that faces down is photographed from the height of the floor: the object stands on it, so no camera is lower."""
     mean = normals.mean(axis=0)
     length = float(np.linalg.norm(mean))
     if length < MIN_NORMAL_MEAN:
         return None
     mean /= length
-    return {"azimuth_deg": scanmod.azimuth_deg(centre + mean, centre, up), "elevation_deg": math.degrees(math.asin(float(np.clip(mean @ up, -1, 1))))}
+    return {"azimuth_deg": scanmod.azimuth_deg(centre + mean, centre, up), "elevation_deg": math.degrees(math.asin(float(np.clip(mean @ up, 0, 1))))}
 
 
 def surface_report(st: Study, m: posed.Measurement, s, up: np.ndarray) -> dict:
@@ -590,6 +595,9 @@ def surface_report(st: Study, m: posed.Measurement, s, up: np.ndarray) -> dict:
                           photograph_from=photo(s.E.p, s.E.n, q)) for q in s.missing]
     out["beside"] = [row(s.E.p, s.E.n, s.E.area, q, photograph_from=photo(s.E.p, s.E.n, q)) for q in s.beside]
     out["extra"] = [row(s.p, s.n, s.area, q, part=part(s.part[q]), distance_mm=float(np.median(s.model_mm[q]))) for q in s.extra]
+    out["overruled"] = [row(s.E.p, s.E.n, s.E.area, q, distance_mm=said["distance_mm"], part=part(s.missing_part[q]), pictures=said["pictures"], bins_decided=said["bins_decided"],
+                            weight_for_model=said["weight_for_model"], why=said["why"]) for q, said in sorted(s.overruled, key=lambda x: -s.E.area[x[0]].sum())]
+    out["overruled_total"] = {"pieces": len(s.overruled), "area_cm2": float(sum(s.E.area[q].sum() for q, _ in s.overruled)) * 1e4}
     unseen = [float((s.seen[q] == 0).mean()) for q in s.unproven]
     out["unproven"] = [row(s.p, s.n, s.area, q, part=part(s.part[q]), suspect=suspect, no_picture=no,
                            why="no picture shows it" if no >= 0.5 else "no scan surface lies on it", photograph_from=photo(s.p, s.n, q))
@@ -705,7 +713,8 @@ def _surface_entries(result: dict, low: list[str]) -> list[dict]:
         why = result.get("surface_reason") or s["error_floor"]["reason"]
         return [_not_run("view_depth", TARGETS["view_depth"], why), _not_run("view_coverage", COVERAGE_TARGET, why), _not_run("view_clear", CLEAR_TARGET, why)]
     measured = {k: s[k] for k in ("error_floor", "smallest_provable_defect", "scan_spread_mm", "element_mm", "scan_area_cm2", "model_area_cm2", "proven_share")}
-    measured |= {"scale_uncertainty": result["scan_uncertainty"], "missing": s["missing"][:REPORT_CLUSTERS], "extra": s["extra"][:REPORT_CLUSTERS]}
+    measured |= {"scale_uncertainty": result["scan_uncertainty"], "missing": s["missing"][:REPORT_CLUSTERS], "extra": s["extra"][:REPORT_CLUSTERS],
+                 "overruled": s["overruled"][:REPORT_CLUSTERS], "overruled_total": s["overruled_total"]}
     if s["missing"] or s["extra"]:
         reason = "; ".join([f"missing {_where(c)} on {c['part']}, {c['distance_mm']:.1f} mm from the model" for c in s["missing"][:3]]
                            + [f"extra {_where(c)} on {c['part']}, {c['distance_mm']:.1f} mm from the scans" for c in s["extra"][:3]])
@@ -779,6 +788,7 @@ def view_entries(folder: Path, result: dict | None) -> list[dict]:
                 continue
         elif ch == "extra":
             problems += see_problems
+            extra["faint_pattern"] = result["faint_pattern"]
         else:
             extra["exceptions"] = result["exceptions"]
             if not result["exceptions"]["ok"]:

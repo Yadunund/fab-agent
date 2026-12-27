@@ -9,28 +9,50 @@ sees them (`frame`, `include`, `replicate`, `attach`, `composite`, `flexcomp`, `
 
 A part is see-through when the alpha of its colour (geom `rgba`, else its material's) is below `SEE_THROUGH_ALPHA`: a part that
 lets more than half of the light through does not hide what is behind it.
+
+Colour. Every triangle carries one colour, so a textured triangle that is large against what a picture resolves would show as a flat patch.
+Textured triangles are therefore cut (uniform barycentric split, geometry unchanged) until no edge is longer than `PIECE_CELLS` of the
+cell the picture checks work at (`posed.CELL_REL` of the object's size), and each piece carries the mean of its texture over the piece:
+the texture is not sampled at a point, which aliases, and texels outside the mesh's texture-coordinate islands do not count, so the empty
+space between islands does not bleed in. Untextured parts keep their triangles.
 """
 
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
-from fab_agent.simasset import raster
+from fab_agent.simasset import posed, raster
 
 SEE_THROUGH_ALPHA = 0.5
 VISIBLE_GROUPS = (0, 1, 2)
 _UNSUPPORTED_ROT = ("euler", "axisangle", "xyaxes", "zaxis")
 _UNSUPPORTED_TYPES = ("plane", "hfield", "sdf")
 SEGMENTS = 48
+# A piece is a quarter of a cell: a correlation window of 2.6 cells holds ten pieces along each side, and a piece is two to five picture pixels
+# (a cell is 9 to 20 pixels of a 1280 pixel picture in which the object fills a quarter to half of the width). Coarser pieces blur a faint pattern
+# until the correlation takes a neighbouring blob for the right one. The time and memory of the checks grow with the square of the number of
+# pieces along a cell.
+PIECE_CELLS = 0.25
+MAX_PIECES = 2_000_000  # pieces of all textured parts together; above this the piece edge grows, which bounds time and memory
+MAX_TEXTURE_PX = 4096  # a larger texture is averaged down to this side before pieces take their mean from it
 _UNSUPPORTED_ELEMENTS = ("frame", "include", "replicate", "attach", "composite", "flexcomp", "model")
 _UNSUPPORTED_MESH_DEFAULTS = ("scale", "refpos", "refquat")
 
 
 class SceneError(ValueError):
     pass
+
+
+@dataclass
+class _Textured:
+    """What a textured mesh part still needs to be coloured: its texture, the texture coordinates of every triangle corner (m, 3, 2) and `rgba`."""
+    tex: np.ndarray
+    uv: np.ndarray
+    rgba: np.ndarray
 
 
 def _named(el: ET.Element) -> str:
@@ -157,26 +179,156 @@ def _texture_rgb(path: Path) -> np.ndarray:
     return img[..., 2::-1].astype(np.float32) / scale
 
 
-def _triangle_colours(xml_path: Path, textures: dict, mat, rgba: np.ndarray, tex_cache: dict, uv_of, ntri: int) -> np.ndarray:
-    """The base colour of every triangle: the material's texture at the triangle's mean texture coordinate times `rgba`, else `rgba`."""
+def _texture_of(xml_path: Path, textures: dict, mat, tex_cache: dict) -> np.ndarray | None:
+    """The base-colour texture of a material (RGB floats in [0, 1], at most `MAX_TEXTURE_PX` a side), or None for a material without one."""
     name = None
     if mat is not None:
         name = mat.get("texture")
         for layer in mat.iter("layer"):
             if layer.get("role") in ("rgb", "rgba"):
                 name = layer.get("texture")
-    tex = None
-    if name and name in textures:
-        if name not in tex_cache:
-            tex_cache[name] = _texture_rgb(xml_path.parent / textures[name])
-        tex = tex_cache[name]
-    if tex is None or uv_of is None:
-        return np.tile(rgba[:3], (ntri, 1))
-    uv = uv_of()
+    if not name or name not in textures:
+        return None
+    if name not in tex_cache:
+        tex = _texture_rgb(xml_path.parent / textures[name])
+        h, w = tex.shape[:2]
+        if max(h, w) > MAX_TEXTURE_PX:
+            import cv2
+            f = MAX_TEXTURE_PX / max(h, w)
+            tex = cv2.resize(tex, (max(1, round(w * f)), max(1, round(h * f))), interpolation=cv2.INTER_AREA)
+        tex_cache[name] = tex
+    return tex_cache[name]
+
+
+def _piece_counts(v: np.ndarray, tri: np.ndarray, edge: float) -> np.ndarray:
+    """The number of pieces along each edge of every triangle: the fewest that bring its longest edge to `edge` or less."""
+    a, b, c = v[tri[:, 0]], v[tri[:, 1]], v[tri[:, 2]]
+    longest = np.maximum.reduce([np.linalg.norm(b - a, axis=1), np.linalg.norm(c - b, axis=1), np.linalg.norm(a - c, axis=1)])
+    return np.maximum(1, np.ceil(longest / edge - 1e-9)).astype(np.int64)
+
+
+def _lattice(k: int):
+    """(barycentric weights of the (k+1)(k+2)/2 lattice points, the k*k pieces as lattice indices, wound like the corners A, B, C)."""
+    ij = [(i, j) for i in range(k + 1) for j in range(k + 1 - i)]
+    index = {p: n for n, p in enumerate(ij)}
+    w = np.array([(1 - (i + j) / k, i / k, j / k) for i, j in ij])
+    pieces = []
+    for i in range(k):
+        for j in range(k - i):
+            pieces.append((index[i, j], index[i + 1, j], index[i, j + 1]))
+            if i + j < k - 1:
+                pieces.append((index[i + 1, j], index[i + 1, j + 1], index[i, j + 1]))
+    return w, np.array(pieces)
+
+
+def _split(v: np.ndarray, tri: np.ndarray, uv: np.ndarray, n: np.ndarray):
+    """Triangle t cut into n[t]^2 equal pieces: (vertices, triangles, texture coordinates of every piece corner (pieces, 3, 2)).
+    The pieces of a triangle follow each other in the order of the triangles, so a mesh that needs no cut comes out as it went in."""
+    pieces, points = n * n, (n + 1) * (n + 2) // 2
+    first_piece, first_point = np.cumsum(pieces) - pieces, np.cumsum(points) - points
+    out_v = np.empty((int(points.sum()), 3))
+    out_uv = np.empty((len(out_v), 2))
+    out_t = np.empty((int(pieces.sum()), 3), np.int64)
+    corners, corner_uv = v[tri], uv
+    for k in np.unique(n):
+        idx = np.flatnonzero(n == k)
+        w, local = _lattice(int(k))
+        rows = first_point[idx][:, None] + np.arange(len(w))
+        out_v[rows] = np.einsum("pw,gwc->gpc", w, corners[idx])
+        out_uv[rows] = np.einsum("pw,gwc->gpc", w, corner_uv[idx])
+        out_t[first_piece[idx][:, None] + np.arange(len(local))] = first_point[idx][:, None, None] + local[None]
+    return out_v, out_t, out_uv[out_t]
+
+
+def _island_mask(uv_px: np.ndarray, w: int, h: int) -> np.ndarray:
+    """The texels that a mesh's texture coordinates cover (float 0/1, h x w); `uv_px` are the corners in texel units, (triangles, 3, 2)."""
+    import cv2
+    mask = np.zeros((h, w), np.uint8)
+    pts = np.round((np.clip(uv_px, -2 * max(w, h), 3 * max(w, h)) - 0.5) * 16).astype(np.int32)
+    polys = list(pts)
+    cv2.fillPoly(mask, polys, 1, shift=4)
+    cv2.polylines(mask, polys, True, 1, 1, shift=4)
+    return mask.astype(np.float64)
+
+
+def _summed(tex: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """Summed-area table (h+1, w+1, 4) of the covered texels' colours and of the coverage itself: the integral of the piecewise-constant
+    texture over any box follows from four bilinear lookups, exactly."""
+    h, w = mask.shape
+    s = np.zeros((h + 1, w + 1, 4))
+    s[1:, 1:, :3] = tex * mask[..., None]
+    s[1:, 1:, 3] = mask
+    np.cumsum(s, axis=0, out=s)
+    np.cumsum(s, axis=1, out=s)
+    return s
+
+
+def _lookup(s: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """The summed-area table at fractional texel coordinates (bilinear, which is exact for a piecewise-constant texture)."""
+    h, w = s.shape[0] - 1, s.shape[1] - 1
+    i, j = np.minimum(np.floor(x).astype(np.int64), w - 1), np.minimum(np.floor(y).astype(np.int64), h - 1)
+    fx, fy = (x - i)[:, None], (y - j)[:, None]
+    return (s[j, i] * (1 - fx) * (1 - fy) + s[j, i + 1] * fx * (1 - fy) + s[j + 1, i] * (1 - fx) * fy + s[j + 1, i + 1] * fx * fy)
+
+
+def _piece_means(tex: np.ndarray, mask: np.ndarray, uv_px: np.ndarray) -> np.ndarray:
+    """The mean colour of the texture over each piece (`uv_px`: corners in texel units, (pieces, 3, 2)), over covered texels only. The
+    mean is taken over the box that has the piece's proportions and area (at least one texel, so that a piece smaller than a texel
+    still averages the texels it touches); a box that covers no texel takes the texel at the piece's middle."""
+    h, w = mask.shape
+    s = _summed(tex, mask)
+    out = np.empty((len(uv_px), 3))
+    for lo in range(0, len(uv_px), 500_000):
+        q = uv_px[lo:lo + 500_000]
+        c = np.clip(q.mean(axis=1), 0.5, [w - 0.5, h - 0.5])
+        half = 0.5 * (q.max(axis=1) - q.min(axis=1))
+        d1, d2 = q[:, 1] - q[:, 0], q[:, 2] - q[:, 0]
+        area = 0.5 * np.abs(d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0])
+        box = 4 * half[:, 0] * half[:, 1]
+        shrink = np.sqrt(np.where(box > 0, area / np.maximum(box, 1e-30), 0.0))
+        half = np.maximum(half * shrink[:, None], 0.5)
+        x0, x1 = np.maximum(c[:, 0] - half[:, 0], 0), np.minimum(c[:, 0] + half[:, 0], w)
+        y0, y1 = np.maximum(c[:, 1] - half[:, 1], 0), np.minimum(c[:, 1] + half[:, 1], h)
+        tot = _lookup(s, x1, y1) - _lookup(s, x0, y1) - _lookup(s, x1, y0) + _lookup(s, x0, y0)
+        got = tot[:, 3] > 1e-6
+        nearest = tex[np.minimum(c[:, 1].astype(int), h - 1), np.minimum(c[:, 0].astype(int), w - 1)]
+        out[lo:lo + 500_000] = np.where(got[:, None], tot[:, :3] / np.maximum(tot[:, 3:], 1e-6), nearest)
+    return np.clip(out, 0.0, 1.0)
+
+
+def _textured_part(v: np.ndarray, tri: np.ndarray, t: _Textured, n: np.ndarray):
+    """(vertices, triangles, colour per triangle) of a textured mesh with triangle t cut into n[t]^2 pieces, each with its texture mean times `rgba`."""
+    tex, uv = t.tex, t.uv
     h, w = tex.shape[:2]
-    x = np.clip((uv[:, 0] % 1.0) * w, 0, w - 1).astype(int)
-    y = np.clip((1 - uv[:, 1] % 1.0) * h, 0, h - 1).astype(int)
-    return tex[y, x] * rgba[:3]
+    uv = uv - np.floor(uv.mean(axis=1, keepdims=True))  # a triangle that lies in another repeat of the texture is read in the first
+    uv = np.stack([uv[..., 0] * w, (1 - uv[..., 1]) * h], axis=-1)
+    mask = _island_mask(uv, w, h)
+    v2, tri2, uv2 = (v, tri, uv) if (n == 1).all() else _split(v, tri, uv, n)
+    return v2, tri2, _piece_means(tex, mask, uv2) * t.rgba[:3]
+
+
+def _colour_parts(parts: list) -> list[tuple]:
+    """`parts` as (name, vertices, triangles, see_through, colour per triangle): a part whose colour slot is `_Textured` is cut into pieces
+    and coloured, the others are as they are."""
+    textured = [p for p in parts if isinstance(p[4], _Textured)]
+    if not textured:
+        return parts
+    every = np.concatenate([p[1] for p in parts])
+    size = float(np.linalg.norm(every.max(axis=0) - every.min(axis=0)))
+    edge = max(size * posed.CELL_REL * PIECE_CELLS, 1e-9)
+    while True:
+        counts = {p[0]: _piece_counts(p[1], p[2], edge) for p in textured}
+        total = sum(int((n * n).sum()) for n in counts.values())
+        if total <= MAX_PIECES or all((n == 1).all() for n in counts.values()):  # a mesh with more triangles than that is left uncut
+            break
+        edge *= 1.05 * np.sqrt(total / MAX_PIECES)
+    out = []
+    for p in parts:
+        if isinstance(p[4], _Textured):
+            v, tri, colour = _textured_part(p[1], p[2], p[4], counts[p[0]])
+            p = (p[0], v, tri, p[3], colour)
+        out.append(p)
+    return out
 
 
 def load(folder: Path) -> raster.Scene:
@@ -254,10 +406,10 @@ def load(folder: Path) -> raster.Scene:
                     if np.linalg.det(np.diag(scale)) < 0:
                         tri = tri[:, ::-1]
                         ft = ft[:, ::-1]
-                    uv_of = (lambda vt=vt, ft=ft: vt[ft].mean(axis=1))
+                    uvc = vt[ft]
                 else:
                     v, tri = _primitive(kind, _finite(_vec(attr("size"), 3), f"geom {name!r} size"), name)
-                    uv_of = None
+                    uvc = None
                 v = v @ gr.T + gp
                 v = v @ R.T + t
                 label = name
@@ -266,8 +418,11 @@ def load(folder: Path) -> raster.Scene:
                 used.add(label)
                 mat = materials.get(attr("material"))
                 rgba = _finite(np.array((attr("rgba") or (mat.get("rgba") if mat is not None else None) or "1 1 1 1").split(), float), f"geom {name!r} rgba")
-                colour = _triangle_colours(xml_path, textures, mat, rgba, tex_cache, uv_of, len(tri))
-                parts.append((label, v, tri, rgba[3] < SEE_THROUGH_ALPHA, colour))
+                tex = _texture_of(xml_path, textures, mat, tex_cache)
+                if tex is None or uvc is None:
+                    parts.append((label, v, tri, rgba[3] < SEE_THROUGH_ALPHA, np.tile(rgba[:3], (len(tri), 1))))
+                else:
+                    parts.append((label, v, tri, rgba[3] < SEE_THROUGH_ALPHA, _Textured(tex, uvc, rgba)))
             elif el.tag == "body":
                 br, bp = _frame(el, el.get)
                 walk(el, R @ br, R @ bp + t, el.get("childclass") or childclass)
@@ -278,4 +433,4 @@ def load(folder: Path) -> raster.Scene:
     walk(wb, np.eye(3), np.zeros(3), None)
     if not parts:
         raise SceneError("asset.xml has no visible geoms (groups 0 to 2)")
-    return raster.Scene.from_parts(sorted(parts, key=lambda p: p[0]))
+    return raster.Scene.from_parts(sorted(_colour_parts(parts), key=lambda p: p[0]))

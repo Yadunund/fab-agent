@@ -41,6 +41,7 @@ REST_DRIFT_M, REST_DRIFT_DEG, REST_PENETRATION_M = 1e-3, 0.5, 1e-3
 SLIDE_RATIO = 1.5  # the slope's tangent over the friction coefficient
 SLIDE_TOL_REL = 0.1
 NORMAL_MEAN_DEG, NORMAL_P99_DEG = 0.5, 2.0
+FAINT_SHARE_STATED = 0.01  # of the surface: the result line names a pattern too faint to judge from here up
 G = 9.81
 PLACEHOLDER = re.compile(r"(todo|tbd|fixme|x+|\?+|-+|\.+|_+|unknown|unsourced|n/?a|none|null|nil|placeholder|source|\w)\W*", re.I)
 PLACEHOLDER_START = re.compile(r"(todo|tbd|fixme|placeholder)\b", re.I)
@@ -589,8 +590,16 @@ def _finish(folder: Path, checks: list, version) -> dict:
                    and "smallest_provable_defect" in k["measured"]), None)
     if stated:
         d = stated["smallest_provable_defect"]
-        result += (f" (smallest provable defect: {d['offset_mm']:.1f} mm off the surface, over a patch {d['patch_mm']:.0f} mm wide, more than {d['above_floor_mm']:.1f} mm above the floor; "
+        result += (f" (smallest provable defect: {d['offset_mm']:.1f} mm off the surface ({d['offset_plain_mm']:.1f} mm on a plain spot), over a patch {d['patch_mm']:.0f} mm wide, more than {d['above_floor_mm']:.1f} mm above the floor; "
                    f"a uniform size error of up to {d['size_error_mm']:.1f} mm over the object's size is accepted)")
+        dropped = stated.get("overruled_total", {"pieces": 0})
+        if dropped["pieces"]:
+            result += f" ({dropped['area_cm2']:.1f} cm2 of scan surface that the asset lacks was set aside: the pictures deny it, or cannot tell and it is within that limit)"
+    faint = next((k["measured"]["faint_pattern"] for k in checks if k["name"] == "view_extra" and isinstance(k.get("measured"), dict)
+                  and "faint_pattern" in k["measured"]), None)
+    if faint and faint["share"] >= FAINT_SHARE_STATED:
+        result += (f" (not judged: whether the pictures show the asset's faint pattern, contrast {faint['contrast'][0]:.0%} to {faint['contrast'][1]:.0%}, "
+                   f"on {faint['share']:.0%} of the surface: {', '.join(faint['parts'])})")
     report = {"asset": folder.name, "mujoco": version, "passed": passed, "incomplete": incomplete, "result": result,
               "not_run": [{"name": k["name"], "reason": k.get("reason")} for k in checks if k["status"] == "not_run"],
               "counts": counts, "checks": checks}
